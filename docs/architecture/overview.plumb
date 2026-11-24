@@ -11,6 +11,7 @@
        -> official document semantics
        -> workspace indexes
        -> queries / operations / export
+       -> plumb-authoring semantic intents
        -> plumb-edit intents + canonical rendering
        -> revision-bound byte text edits
        -> LSP, CLI, Pandoc JSON export/import
@@ -27,7 +28,9 @@
 
  `"plumb-format" 消费 valid syntax tree 并提供 canonical rendering policy。formatting policy 不属于 core syntax validity，也不依赖 official semantics；invalid recovered tree 不进入 formatter。官方 editing consumer 不直接调用该 crate，而是把已有 `"ParsedDocument" 与 format scope 交给 `"plumb-edit"，由 edit layer 产生 revision-bound byte edits。
 
- `"plumb-edit" 在 valid revision 上执行 syntax-level declaration/block mutations、owned syntax insertion、 format intent、validated token rewrites 和 authoring finalization。详细 contract 见 `->{{syntax editing} editing.plumb}。
+ `"plumb-edit" 在 valid revision 上执行 syntax-level block/child mutations、owned syntax insertion、 format intent、validated token rewrites 和 authoring finalization。它把 marker 视为不透明字符串；子项排序、匹配与对齐切列等策略由调用方以数据或函数传入。详细 contract 见 `->{{syntax editing} editing.plumb}。
+
+`"plumb-authoring" 是 official semantic profile 的写入层。它把 id/facet/property、值形态、声明顺序、根层 metadata 区域、explicit id 目标与对齐切列等语义规则翻译成 `"plumb-edit" 的通用 intents。workspace、import 与 CLI 需要语义层面的编辑时调用它，而不是在 `"plumb-edit" 中寻找语义 API。详细 contract 见 `->{{semantic authoring} authoring.plumb}。
 
 `# 3. Semantics
 
@@ -76,7 +79,8 @@
 
  `- `"plumb-syntax"：strict syntax tree、diagnostics、typed views。
  `- `"plumb-format"：syntax-valid document 的 protocol-neutral canonical formatter library。
- `- `"plumb-edit"：owned syntax、valid-tree mutations、format-aware finalization 与 validated token edits。
+ `- `"plumb-edit"：marker-opaque owned syntax、valid-tree mutations、format-aware finalization 与 validated token edits。
+`- `"plumb-authoring"：official profile 的 declaration、metadata 与 structure 写入规则，产出 `"plumb-edit" intents。
  `- `"plumb-semantics"：protocol-neutral semantic records、analyses、queries、operations、export model。
  `- `"plumb-workspace"：snapshots、indexes、cross-file invalidation 和 guarded edits。
  `- `"plumb"（`"crates/plumb-app"）：application composition root、统一 CLI、LSP adapter 以及各 library entry point 的 subcommand dispatch；crate 目录名表达整体 application 职责，而不是单个 `"lsp" subcommand。
@@ -95,7 +99,7 @@
 
  每个 `"WebWorkspace" snapshot 只拥有一个 `"Workspace" query authority，不得为 live document access 与 persistent queries 维护两份 workspace。加载 snapshot 时保存该 revision 的 immutable source bytes，并将 disk generations 更新到 persistent store；warm generation 不重复 parse 或 document analysis。Graph、task/event query、resource inventory 与 note source 查询只使用 persistent semantic facts 和 source snapshot，不 materialize 完整树。只有 render、mutation 或其它确实需要 lossless/typed tree 的单文档 operation 才从保存的 source snapshot 临时 materialize document entry；同一 operation 共享解析修订，结束后释放，不在 Web revision 内永久缓存。生命周期与验收边界见 workspace 的 Closed document residency boundary。旧 snapshot 不得为了 lazy materialization 重读 disk， 因此后续 filesystem change 不能改变进行中 request 观察到的 source 或 semantic output。
 
- 统一 binary 可以依赖共享 layers，但 shared libraries 不能依赖 CLI protocol types。 `"plumb-semantics" 可以依赖 `"plumb-edit" 的 semantics-neutral owned argument data/纯 authored-fragment renderer，以便 recovered completion 与 valid-tree operations 共享 authoring spelling；semantic analysis 不得 因此启动 formatter、创建 `"EditSession" 或应用 edits。`"plumb-edit" 继续不依赖 `"plumb-semantics"，避免 authoring policy 反向取得 semantic authority。
+ 统一 binary 可以依赖共享 layers，但 shared libraries 不能依赖 CLI protocol types。 `"plumb-semantics" 可以依赖 `"plumb-edit" 的 semantics-neutral owned argument data/纯 authored-fragment renderer，以便 recovered completion 与 valid-tree operations 共享 authoring spelling；semantic analysis 不得 因此启动 formatter、创建 `"EditSession" 或应用 edits。`"plumb-edit" 继续不依赖 `"plumb-semantics"，避免 authoring policy 反向取得 semantic authority；其非测试代码不得出现 official marker 字面量或 declaration 概念。`"plumb-authoring" 依赖 `"plumb-syntax"、`"plumb-edit" 与 `"plumb-semantics"，`"plumb-semantics" 不依赖 `"plumb-authoring"。
 
  Web presentation 不得取得或持有无界 event collection。Agenda 使用 server-side 有界 cursor page：没有显式 selection 时初始 page 锚定当前时间并分别取得相邻的 earlier/later records；显式 selection 位于当前 page 之外时以该 event identity 重新锚定。用户可以向前或向后替换固定大小的 page，page navigation 定位到新 page boundary；`"Now" command 重置到当前时间 page。selection/detail mutation 只重新取得包含目标 event 的有界 page， 不能触发完整 event collection 的 transfer 或 DOM 重建。
 

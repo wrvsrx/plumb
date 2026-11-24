@@ -1,0 +1,69 @@
+`= title plumb semantic authoring
+
+`# 1. Boundary
+
+ （状态：plumb-authoring crate 迁移进行中；本文描述目标边界。）
+
+ plumb-authoring 是 official semantic profile 的写入层。它依赖 plumb-syntax、plumb-edit 与 plumb-semantics，把 standard semantics 中的 declaration、metadata 与结构规则翻译成 plumb-edit 的 marker-opaque intents：子项 rank、匹配条件、owner 筛选、child region 与对齐切分。plumb-edit 负责渲染、缩进、分隔、validity 验证与 TextEdit 生成；plumb-authoring 不拼 subtree text、不手算缩进，也不调用 plumb-format。
+
+ workspace、import、CLI 与 LSP 需要语义层面的编辑时调用 plumb-authoring。plumb-semantics 不依赖 plumb-authoring；读取 declaration 使用 plumb-semantics 的 projection，写入使用本层。
+
+`# 2. Declarations
+
+ 本层提供 id、facet 与 property 的 owned 构造：id 与 facet 是带一个 plain positional element 的 direct leaf `"@"/`"+" owner，property 是 `"=" owner，首个 positional element 为 key，其余 elements 为 value。带 children 的 property 以完整 head 为 key，不把未知多词 key 误认为已知字段。property 匹配按 key；facet 匹配按唯一 plain name；id 匹配按 `"@" leaf。
+
+ OwnedDeclarationValue 除 Scalar 与 direct `"-" List 外，支持 direct `"+" Sequence。List 与 Sequence 每项是完整 scalar content，允许空格；set/read/remove 必须保留项边界。任务与 event authoring 在多个引用时使用 Sequence，不把 decoded paths 用空格拼成单个 Scalar；单项仍可用 Scalar。适配层只提供 owned values，分隔符与缩进由 plumb-edit 渲染，值形态的选择与相互转换由本层完成。
+
+`# 3. Declaration order
+
+ 本层实现 standard semantics 2.1 的 authoring order，并作为 rank 函数交给 plumb-edit child slot policy。非 document owner：direct leaf `"@" rank 0，leaf `"+" rank 1，任意 `"=" rank 2，其他 children 无 rank。document 根层：`"=" rank 0，`"+" rank 1。新构造的 owner 按同一 rank 排列 declarations。已有 declarations 只原位替换或删除，不移动。
+
+`# 4. Alignment mapping
+
+ Align arguments 与 property 插入使用的列切分由本层选择：`"=" owner 使用 FirstRest（key 一列，value 一列），含 inline `"@"、`"+"、`"=" member 的行不参与对齐，其他 marker 使用 Elements。owned property 增删后对受影响的 direct property run 重新对齐，非 property 的 declaration 变化不触发对齐。
+
+`# 5. Explicit id target
+
+ explicit id 的目标是 cursor 所在 owning shard 中最深的 marked owner，`"=" owner 及其 value subtree 归属外层 owner；id seed 取该 owner 的 head plain text，空 head 时取 marker。目标已有 `"@" 时操作不可用。Add explicit id code action 在属性 = 的位置仍定位其父 marked owner，并把 @ id 插入该 owner 的直接 declarations；不会把 id 插入 property 的 children。文档根层 metadata 没有可锚定父 owner，因此不提供该 action。
+
+`# 6. Document task editing
+
+ Document task 与 ListItem task 使用显式 owner variant，不以空 id、伪造 marker range 或 list wrapper 表达 document。根层声明可能跨 green shards；document reducer 汇总一次，并在 facet、title 或 task property 修改后正确失效。source ownership、导航选择和高亮范围分别定义，文档任务不能覆盖子任务的高亮或 folding。
+
+ plumb-authoring 通过 plumb-edit 的 owner child transaction 提供 root declaration mutation，跨 shards 返回 non-overlapping edits，不 materialize revision-wide compatibility tree。标记文档为 task 是幂等操作，缺少 created 时补充，已有相关 properties 必须通过校验。取消身份仅移除 task facet。完成或取消时结束开放 focus interval 与 closure field 更新属于同一 guarded proposal。失败不应用部分编辑。
+
+ LSP、CLI 和 Web 使用同一 document task locator 与 revision guard。文档路径就是 document task identity，不要求额外 explicit id；Web 的 Add property、现有属性编辑和 Edit 表单均允许修改 title、created、due、wait、priority、prev 与 depends，Focus/Unfocus 使用同一文档身份。保存只修改根层声明，保留正文、子任务与 selection。document task 不提供列表的 parent、position 或 recur 编辑；通用 task delete/move 不能隐式删除或移动文件。Web 以真实 document task 替代虚拟 file row，展开与选中使用独立 controls；无 task facet 的文件保持虚拟行。显示树沿用 focused 排序、unfocused siblings 整体分组与按树边统一缩进，focused 标识不同于 selection 样式，不恢复 Web Next 页面。筛选中的结构性父节点不计入实际匹配数量。
+
+ LSP 将文档转换命名为 Convert document to task，将列表项转换命名为 Convert list item to task。文档转换仅在原有 document action context 且尚非文档任务时提供；不提供 Remove document task facet code action。当 Insert document metadata 与文档转换同时可用时，response 中 metadata 在前，并保留 preferred 标记；客户端可自行排序。
+
+ `# 6.1 Root declaration transaction
+
+  edit_green_root_declarations 接受同一 valid GreenDocument 与 ordered SetProperty/RemoveProperty/SetFacet intents。它只 ownership 根层声明，不 ownership 正文或伪造容器。相同 property value 与已存在 facet 的设置是 no-op；重复同 key property 的设置失败，显式 removal 删除全部匹配声明。child-bearing property 以完整 head 为 key，不将未知多词 key 误认为 task field。
+
+  transaction 在原位置替换已有声明，在根层插入新声明；根层 facet removal 不匹配 nested facets。同一 source position 的 insertion 与 replacement 合并为一个 edit。返回 edits 按 source order 排列且不重叠，并以 next green revision 验证 batch syntax validity。未修改的 body、opaque declarations、focus history 和 line ending 保持原样；任何失败不返回部分编辑。green_root_declaration 提供同一 revision 上的 scalar/list property 查询，拒绝 ambiguous duplicate key。
+
+  Document task 字段 patch 只修改明确提供的根层属性；未提供的 title、字段、focus history 与正文保持原样。删除 title 恢复文件名显示。非空 recur 被拒绝，依赖修改按文档路径身份校验自环与混合 owner 环。带 placement 的更新和 move 明确拒绝 Document owner。
+
+  Document task 的显式操作按 document owner 定位，不转成任意 list offset。cursor 操作保留原有 list task 向开放 list ancestor 回退的规则，但命中 child 时不能进一步退回 document parent 并修改整个文件任务。
+
+  列表任务的 create/move 若显式选择 Document task 为 parent，shared editing 将其映射到文档根层插入位置；不构造整文件列表 wrapper。文档任务本身不能作为 after sibling。
+
+  根层声明按连续 properties 组及紧随的 facets 组划分区域；空行不打断组，正文打断区域，facet 后的 property 开始下一区域。光标落在声明或子结构内时选择所属区域，空白行不匹配。新增声明以第 3 节的根层 rank 交给 plumb-edit child slot policy，在本区域内定位：新增 property 插入在区域首个 facet 前，新增 facet 追加在区域末尾。已有字段全局原位更新，不搬动或合并区域，不重排已有声明，也不重新渲染区域内既有声明。
+   无光标时选择文件开头的第一区域；开头没有声明时创建区域。无 metadata 的文件允许在 offset 0 创建区域。LSP 将 cursor byte offset 传入共享编辑层，CLI/Web 使用默认区域。插入的分隔与缩进由 plumb-edit 决定并保持 formatter fixed point，区域外源码保留，支持 LF/CRLF。
+
+  Event authoring 接受 start 存在而 end 缺省的开放区间，使用 compact START-- 并写入 date/timezone；更新 end 后变成闭区间，移除 end 恢复开放区间。at 与 start/end 互斥。已有 shorthand conversion 的下一 sibling end 推断规则不变，不能把 source event 的开放区间解析与快捷转换混为一谈。
+
+  属性名补全在普通、task、event 的 bullet/ordered list item 直接 property 和 document 根层 metadata 中提供 event-category；不要求 task/event facet 或 explicit id。支持空 key 和前缀，生成普通 direct property 与待填值，value 内不触发属性名补全。相同 owner 已有其他 event-category 声明（scalar 或 child list）时不重复建议；document 判重跨全部 green shards，不能因正文分隔漏判，也不把 nested item 声明当根层声明。无关 generic owner 不提供该项。ParsedDocument 与 green recovered 查询必须返回相同 byte replacement，LSP 只投影 UTF-16 range 和 snippet。
+
+  分类值补全适用于 document 根层及普通、task、event list item 的 event-category scalar value 和直接分类列表项。候选来自 workspace 当前有效语义快照中所有这些 owner 的有效分类集合，包括无 id 的条目；打开文档覆盖磁盘快照，语法无效时只使用当前 revision 的有效区域，不沿用 last-valid。去重后按字典序排列，按大小写敏感的 literal prefix 筛选，不限制候选数量。单行只替换光标所在顶层元素，保留相邻值；列表项替换该项完整内容。保留多词分类为一个值，并由 plumb-edit 转义特殊字符；不建议与当前值完全相同的候选。持久层独立投影分类词汇，不为补全加载全部 task/event records。
+
+`# 7. Legacy heading migration
+
+ 历史 hash heading 转 section 是显式一次性 migration，不是 parser 自动兼容。plumb-authoring 接受当前 ParsedDocument，借助 plumb-edit 的 owned syntax 拥有 source-backed structure 并转换每个 sibling sequence：按旧 hash level 收纳后继 siblings， 把 heading marker 改成单个 `"#"。原 children、id、声明、inline source spelling 与 verbatim payload 保留；raw 中的示例不作为可执行 heading 转换。level 跳级按实际 section 祖先 规范化，迁移后的 level 由实际祖先数决定。调用端只读取文件、请求 migration、应用返回 edits；不自行生成缩进。 操作拒绝无效 syntax，重新验证结果；没有变化时不改文件。migration 同时将旧 table marker 改为 `"|"。独立 canonical marker conversion 只把显式 section item 转成 `"#"（移除对应 direct leaf section declaration），并转换旧 table；不会按 hash 吸收后继 siblings，可安全用于当前结构文档。canonical conversion 保留 table 的结构 row/cell marker 及其 section facet，只转换 cell body；document declarations 与 property data 不参与结构 marker 转换。旧 heading migration 仅运行一次，不用于格式化新文档。外部 notebook 迁移只处理公开 `".plumb" 文件，遵守 notebook 的排除目录，并在迁移前保存可恢复备份。
+
+ 迁移将 interleaved document declarations 按原相对顺序集中到文档开头，避免 root metadata/facets 被收纳为 section declarations。Pandoc importer 使用在输入中不存在的专用 marker prefix，向 plumb-authoring 请求无六级限制的 heading intermediate 转换；只有专用 marker 参与 heading 收纳；generic 多 hash owner 不参与转换。该中间文本不是用户格式，也不由普通 parser 自动兼容。metadata 中的 block sequence 同样验证可表达的 section ancestry。
+
+`# 8. Tags portability fragments
+
+ Pandoc import 的 root tags MetaList 与标签 attribute 交给 plumb-authoring::render_authored_declaration，输入 OwnedDeclaration::list，生成 direct leaf - 标签列表。
+ 该纯 authored-fragment renderer 负责生成并验证完整 declaration block；import adapter 复用现有 block declaration 插入边界，不自行拼 tags sequence、转义 label 或计算其内部缩进。此入口不授权修改 recovered invalid source。

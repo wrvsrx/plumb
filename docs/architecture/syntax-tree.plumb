@@ -58,8 +58,9 @@
   empty positional element。
 
  Group content 递归使用同一 structure。没有 InlineMember、parsed/verbatim argument variants 或 bracket/pipe
-  separator ranges。generic direct declaration view 可以从 direct marked owners 投影 id/facet/pair
-  ranges，但 underlying owner sequence 保持不变。
+  separator ranges。syntax tree 不投影 declarations：`"@"、`"+"、`"=" owners 与其它 marked owners 一样只是
+  direct children 或 inline members，Mark 只保存 marker 与 ranges。id/facet/property projection 由
+  plumb-semantics 从这些 children/members 计算，underlying owner sequence 保持不变。
 
  plain-text traversal 展开 anonymous/generic group、保留 SpaceRun，并让 semantic profile 对 Link 等 known
   owners选择 visible elements。kind-specific consumer直接在 element sequence上过滤 declarations与 whitespace并
@@ -71,11 +72,9 @@
   text range；VerbatimBlock 保存 opener、quote 与 raw source span。raw typed text 已 strip exactly one structural
   margin，但 source token ranges 继续覆盖 margins 与 original line endings。
 
- projected declaration item 同时保存 full direct-owner range 与 precise key/value range。remove/move 使用 full
-  range；rename/selection/reference 使用 value range。consumer 不得用 `"full_start + constant" 猜测 token
-  boundary。
-
- inline declaration projection 对 anonymous 与 marked Group 使用相同规则；standalone attributes_from_inlines(source, content) 与 plain_scalar(content) 暴露 parser 已使用的 semantics-neutral projection，不重新 parse source。调用者必须传 owning revision 的 bytes 与 typed content。generic attributes 不引入资源或其它 semantic kind。
+ owner、Group 与 positional element 的 ranges 足以让上层 projection 同时给出 full direct-owner range 与 precise
+  key/value range；consumer 不得用 `"full_start + constant" 猜测 token boundary。plain_scalar(content) 是
+  syntax 提供的 plain-text helper，不识别 declaration marker。
 
 `# 6. Recovered and valid views
 
@@ -191,14 +190,13 @@
 
  Semantic consumer 以 shard identity 加 shard-relative owner location 与 record kind 作为该 immutable owner 的身份；同一 shard 内的 event、list item、anchor 和 link 不因前方其它 shard 插入而改变身份。changed shard 内无法证明 correspondence 的 owners 保守重建。纯 offset change 不重新提取 typed semantic facts。语法不合法的 current revision 发布有效区域 semantic changes，排除错误 owner/subtree 后立即撤回旧贡献，恢复后按同一 shard identity 协议更新。
 
- Change set 的 changed_fields 是 replacement 内 generic typed-owner 变化的保守并集：text_fields、direct_children、declarations 与 structure。declarations 比较 generic attribute projection 的 decoded key/value，不赋予 marker 官方语义；新增/删除无法配对的 shard 保守标记结构变化。reused projection 自身标识仅 absolute offset 变化，不扫描该 shard 内的 token 或 semantic record。flags 用于解释失效，不作为越过 valid typed view 的授权。
+ Change set 的 changed_fields 是 replacement 内 generic typed-owner 变化的保守并集：text_fields、direct_children 与 structure。syntax 不区分 declaration children，declaration 变化体现为 children 的 text 或结构变化；新增/删除无法配对的 shard 保守标记结构变化。reused projection 自身标识仅 absolute offset 变化，不扫描该 shard 内的 token 或 semantic record。flags 用于解释失效，不作为越过 valid typed view 的授权。
 
  SourceChange 的 followed_by 将顺序 edit 的 old/new byte ranges 合成为覆盖所有修改的最小连续 envelope，不比较完整 source。后续 edit 的 range 属于前一次 edit 后的 revision；重叠、前移、后移与 full replacement 都按此规则映射。LSP 对同一个 didChange 中的多次修改累计该 provenance，交给 workspace 验证；UTF-16 转换失败或 arithmetic overflow 拒绝该通知，不退回猜测修改位置。
 
 `# 12. Valid-region projection
 
  GreenShard 对健康 syntax 直接借用原 Document；错误 shard 用 OnceLock 保存一次有效 block forest。它从同一次
-  parse 的 source-ordered diagnostics 定位 owner，按 postorder 显式栈过滤 owner/subtree，并从保留 children 重建
-  generic attribute projection。原 recovered tree、lossless tokens、diagnostics、shard identity 与 whole-document
+  parse 的 source-ordered diagnostics 定位 owner，按 postorder 显式栈过滤 owner/subtree。原 recovered tree、lossless tokens、diagnostics、shard identity 与 whole-document
   validity 不变。SemanticDocument 只暴露原 source 与经过验证的 forest，不能构造或强制转换为 ValidDocument。
   semantic profile 可进一步收窄 owner 集合处理声明依赖，但不能往有效区域中加入 recovered 节点。

@@ -24,7 +24,8 @@ plumb 是严格、语义中立的 markup language。Hand-written parser 决定 s
  `- `->{{Workspace storage and queries} architecture/workspace.plumb}：snapshots、SQLite、cache、overlay、queries 与 indexing。
  `- `->{{Semantic analysis} architecture/semantic-analysis.plumb}：typed inputs、dependencies、queries、operations 与 diagnostics。
  `- `->{{Lossless syntax tree} architecture/syntax-tree.plumb}：fidelity、recovered/valid views 与 incremental identity。
- `- `->{{Syntax editing} architecture/editing.plumb}：owned syntax、mutations、formatting intents 与 migrations。
+ `- `->{{Syntax editing} architecture/editing.plumb}：marker-opaque owned syntax、mutations 与 formatting intents。
+ `- `->{{Semantic authoring} architecture/authoring.plumb}：official profile 的 declaration、metadata、document task 与 migration 写入规则。
 
 `# User guides
 
