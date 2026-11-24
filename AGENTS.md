@@ -83,6 +83,9 @@ memoized full-workspace scan is not incremental computation.
 All authoritative source changes go through `plumb-edit`. `plumb-syntax` remains
 the parse/lossless-tree authority and does not own mutations; `plumb-format` is
 canonical rendering policy behind the edit layer, not an editing adapter API.
+`plumb-edit` is marker-opaque: official markers, declarations, and their order
+belong to `plumb-authoring`, which turns semantic intents into `plumb-edit`
+calls. Declaration projection lives in `plumb-semantics`, not in the syntax tree.
 
 - LSP, CLI, Web, workspace, and semantic consumers must not call
   `plumb-format` directly for editing or reparse a revision already represented
@@ -96,6 +99,9 @@ canonical rendering policy behind the edit layer, not an editing adapter API.
   such as anchor/document rename. Recovered-source assists such as completion
   may return local text replacements but are not authoritative valid-tree
   mutations.
+- Semantic writes (ids, facets, properties, document metadata, section
+  migration) go through `plumb-authoring`; do not add declaration concepts or
+  official marker literals to `plumb-edit` (a test enforces this).
 - Tests for editing behavior must exercise the protocol-neutral edit result
   before adapter projection. Dependency checks should prevent editing adapters
   from regaining a direct `plumb-format` dependency.
@@ -207,13 +213,18 @@ semantics can be shared by more than one tool:
   enters one terminal indented raw payload after a bare quote boundary. Contains
   **no** anchors, references, metadata, tasks, outline, or resolution logic.
 - **`plumb-semantics`** — the official semantic profile, implemented as a fixed
-  protocol-neutral Rust analysis pipeline over typed syntax views: outline,
+  protocol-neutral Rust analysis pipeline over typed syntax views: declaration
+  projection, outline,
   anchors/references, metadata, lists, tasks, events, and semantic diagnostics.
   It is not a plugin API or dynamic extension registry.
 - **`plumb-workspace`** — document snapshots, last-valid semantic outputs,
   dependency invalidation, cross-file indexes, and guarded workspace edits.
-- **`plumb-edit`** — protocol-neutral owned syntax, valid-tree mutations,
-  format-aware authoring finalization, and validated minimal token rewrites.
+- **`plumb-edit`** — protocol-neutral, marker-opaque owned syntax, valid-tree
+  mutations with caller-provided ordering/alignment policies, format-aware
+  finalization, and validated minimal token rewrites.
+- **`plumb-authoring`** — official-profile writing rules (declarations, their
+  authoring order, document metadata, explicit ids, alignment mapping, legacy
+  migrations) expressed as `plumb-edit` intents.
 - **`plumb`** — the single user-facing binary. Its `lsp`, `export`, `fmt`, `note`,
   and `task` subcommands adapt the shared libraries to stdio, files, and editor
   protocols. The LSP implementation owns `lsp_types`, `async-lsp`, and UTF-16
