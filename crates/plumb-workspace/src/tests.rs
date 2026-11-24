@@ -7114,3 +7114,155 @@ fn source_selection_requires_matching_revision_in_memory_and_persistent_facts() 
     }
 }
 
+/// Authoring rank of a direct declaration child on a non-document owner.
+fn declaration_rank(block: &plumb_syntax::Block) -> Option<u8> {
+    let plumb_syntax::Block::Parsed(parsed) = block else {
+        return None;
+    };
+    match parsed.mark.as_ref()?.marker.as_str() {
+        "@" if parsed.children.is_empty() => Some(0),
+        "+" if parsed.children.is_empty() => Some(1),
+        "=" => Some(2),
+        _ => None,
+    }
+}
+
+/// Every marked non-declaration owner lists id, facets, then properties.
+fn assert_declarations_in_authoring_order(source: &str) {
+    fn visit(source: &str, blocks: &[plumb_syntax::Block]) {
+        for block in blocks {
+            let plumb_syntax::Block::Parsed(parsed) = block else {
+                continue;
+            };
+            if parsed.mark.as_ref().is_some_and(|mark| mark.marker == "=") {
+                continue;
+            }
+            let ranks = parsed
+                .children
+                .iter()
+                .filter_map(declaration_rank)
+                .collect::<Vec<_>>();
+            assert!(
+                ranks.windows(2).all(|pair| pair[0] <= pair[1]),
+                "declarations out of order in {:?}:\n{source}",
+                &source[parsed.range.clone()]
+            );
+            visit(source, &parsed.children);
+        }
+    }
+    let parsed = parse(source);
+    assert!(parsed.is_valid(), "{source}\n{:?}", parsed.diagnostics);
+    visit(source, &parsed.syntax.blocks);
+}
+
+fn apply_workspace_edit(source: &str, operation: &WorkspaceEdit) -> String {
+    assert_eq!(operation.document_changes.len(), 1);
+    let mut edits = operation.document_changes[0].edits.clone();
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
+    let mut edited = source.to_string();
+    for edit in edits {
+        edited.replace_range(edit.range, &edit.new_text);
+    }
+    edited
+}
+
+#[test]
+fn edit_operations_write_declarations_in_authoring_order() {
+    let source = "`- Plain\n\n `@ plain\n\n Body\n\n`- Work\n\n `@ work\n\n `+ task\n\n `= created 2026-11-01T09:00:00+08:00\n\n`- 11:00--11:20 review\n\n `@ mine\n\n`- Monthly\n\n `+ task\n\n `= due 2026-11-30T09:00:00+08:00\n `= recur P1M\n";
+    assert_declarations_in_authoring_order(source);
+    let mut workspace = Workspace::new();
+    workspace.insert("order.plumb", 1, source);
+    let timestamp = "2026-11-24T10:00:00+08:00";
+    let now = DateTime::parse_from_rfc3339(timestamp).unwrap();
+    let offset = |needle: &str| source.find(needle).unwrap();
+    let task_range = |needle: &str| {
+        workspace
+            .tasks_for_path(Path::new("order.plumb"))
+            .unwrap()
+            .into_iter()
+            .find(|task| task.range.contains(&offset(needle)))
+            .unwrap()
+            .range
+    };
+
+    let operations = [
+        workspace
+            .convert_list_item_to_task("order.plumb", offset("Plain"), timestamp)
+            .unwrap(),
+        workspace
+            .set_task_status("order.plumb", offset("Work"), TaskStatus::Done, timestamp)
+            .unwrap(),
+        workspace
+            .focus_task("order.plumb", offset("Work"), timestamp)
+            .unwrap(),
+        workspace
+            .add_explicit_id("order.plumb", offset("Monthly"))
+            .unwrap(),
+        workspace
+            .add_task_created("order.plumb", offset("Monthly"), timestamp)
+            .unwrap(),
+        workspace
+            .set_task_status("order.plumb", offset("Monthly"), TaskStatus::Done, timestamp)
+            .unwrap(),
+        workspace
+            .convert_event_shorthand("order.plumb", offset("review"), now)
+            .unwrap(),
+        workspace
+            .create_task(
+                "order.plumb",
+                &TaskAuthoringInput {
+                    title: "Created".into(),
+                    due: Some("2026-12-01T09:00:00+08:00".into()),
+                    ..TaskAuthoringInput::default()
+                },
+                &TaskPlacement::default(),
+                timestamp,
+            )
+            .unwrap(),
+        workspace
+            .update_task(
+                "order.plumb",
+                task_range("Work"),
+                &TaskAuthoringInput {
+                    title: "Work".into(),
+                    due: Some("2026-12-01T09:00:00+08:00".into()),
+                    ..TaskAuthoringInput::default()
+                },
+                timestamp,
+            )
+            .unwrap(),
+    ];
+    for operation in &operations {
+        assert_declarations_in_authoring_order(&apply_workspace_edit(source, operation));
+    }
+    let converted = apply_workspace_edit(source, &operations[0]);
+    assert!(
+        converted.starts_with("`- Plain\n\n `@ plain\n\n `+ task\n\n `= created 2026-11-24T10:00:00+08:00\n\n Body\n"),
+        "{converted}"
+    );
+}
+
+#[test]
+fn edit_operations_never_move_existing_declarations() {
+    let source = "`- Odd\n\n `= due 2026-11-30T09:00:00+08:00\n\n `@ odd\n";
+    let mut workspace = Workspace::new();
+    workspace.insert("odd.plumb", 1, source);
+    let converted = apply_workspace_edit(
+        source,
+        &workspace
+            .convert_list_item_to_task("odd.plumb", 2, "2026-11-24T10:00:00+08:00")
+            .unwrap(),
+    );
+    let parsed = parse(&converted);
+    let plumb_syntax::Block::Parsed(item) = &parsed.syntax.blocks[0] else {
+        panic!("item is parsed");
+    };
+    let ranks = item
+        .children
+        .iter()
+        .filter_map(declaration_rank)
+        .collect::<Vec<_>>();
+    // The facet precedes the first property; existing disorder stays.
+    assert_eq!(ranks, [1, 2, 0, 2], "{converted}");
+    assert!(converted.find("`= due").unwrap() < converted.find("`@ odd").unwrap());
+}
