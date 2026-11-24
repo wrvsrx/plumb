@@ -79,8 +79,8 @@ Inside the repository, `docs/reference/core-syntax.plumb`,
 `. Ordered item
 
 `- Implement parser
- `+ task
  `@ write-parser
+ `+ task
  `= created 2026-09-02T09:00:00+08:00
 
 `- 14:00--15:00 Parser review

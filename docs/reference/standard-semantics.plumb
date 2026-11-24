@@ -33,7 +33,7 @@
 
  `# 2.1 Declaration authoring order
 
-  （状态：规则已确定，edit layer 尚未全部实现。）工具写入 declarations 时遵循 authoring order。非 document owner 为 head 之后 id、facet、property：id 最贴近 head，其次 facet，最后 property（leaf 或带 children 的 `"="）。document 根层没有 id，head 本身通常作为 title property，因此为 properties 在前、facets 在后。parser、semantic analysis 与 formatter 接受任意顺序，不产生诊断，也不重排。
+  工具写入 declarations 时遵循 authoring order。非 document owner 为 head 之后 id、facet、property：id 最贴近 head，其次 facet，最后 property（leaf 或带 children 的 `"="）。document 根层没有 id，head 本身通常作为 title property，因此为 properties 在前、facets 在后。parser、semantic analysis 与 formatter 接受任意顺序，不产生诊断，也不重排。
 
   编辑只保证新写入的 declaration 落在正确位置，不移动已有 declaration。新增 declaration 插入在 owner 首个 rank 更靠后的已有 declaration 之前；没有这样的 declaration 时插在最后一个 declaration 之后；owner 没有 declaration 时插在 head 之后（document 根层为当前 metadata 区域起点）。已有 declaration 原位替换，删除只移除目标。已有乱序时仍按上述规则插入，不纠正既有顺序。例如对已有 id 的 list item 执行 Convert list item to task：
 

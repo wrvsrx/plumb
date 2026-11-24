@@ -92,7 +92,8 @@
   从ancestor内提升到其后方使用one-to-many root replacement。所有location/path adjustment由plumb-edit完成，move不得
   materialize revision compatibility view。
 
- direct declaration insert position使用 First/Last/Before/After typed item。anonymous/marked parsed owner 均可拥有
+ direct declaration insert position由下述 declaration slot policy决定；First/Last/Before/After typed item仅是
+  EditSession低层 primitive，green adapter入口不接受位置参数。anonymous/marked parsed owner 均可拥有
   declaration children；verbatim leaf 需要先使用 wrapper structure。cursor-targeted declaration insert由green入口在
   owning shard中选择deepest marked owner并返回absolute owner identity，不得要求workspace遍历materialized blocks。
   按 marker集合进行的cursor-targeted conversion同样由plumb-edit返回deepest complete owner range与OwnedBlock；marker

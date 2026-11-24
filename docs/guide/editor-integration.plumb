@@ -281,6 +281,8 @@
 
  文档任务的新增声明按光标所在 metadata 区域插入：连续 properties 及其后 facets 构成一区域，空行不拆组。新增属性放在本组 properties 末尾、facets 前，新增 facet 放在 facets 末尾。已有字段原位更新，其他区域不重排；metadata 空白行不提供区域操作。CLI/Web 默认使用文件开头的第一区域，没有头部 metadata 时在文件开头创建。
 
+ 列表项、section 等非文档 owner 上的编辑操作（例如 Convert list item to task、event 转换、添加 explicit id、补充 created 或关闭任务）按 head 之后 id、facet、property 的顺序写入新声明：新声明插在第一个应排在它之后的已有声明之前，已有声明不移动，原有的非常规顺序也保持不变。
+
  在 event-category 的标量值或分类列表项中触发补全，可选择工作区所有文档、列表项已声明的有效分类。候选按输入前缀筛选、去重排序；多词分类保留为一个完整值，特殊字符自动转义。
 
 `# Tags 补全

@@ -229,8 +229,8 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
 
  `plumb"
    `- 14:00--15:30 Parser review
-    `+ event
     `@ parser-review
+    `+ event
     `= date 2026-07-30
     `= timezone +08:00
     `= tasks #write-parser
@@ -306,8 +306,8 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
   Release details.
   
   `- Verify release
-   `+ task
    `@ verify
+   `+ task
 
  文档任务标题取 title，缺省使用文件名；正文是详情，顶层列表任务成为它的子任务。父子关系不自动传播 focused、完成状态或依赖。文档任务不支持 recur；移除 task facet 保留正文、字段、focus 历史和子任务。文件身份使用相对路径，不需要也不支持根层 id。
 
@@ -323,8 +323,8 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
 
  `plumb"
    `- Implement parser
-    `+ task
     `@ write-parser
+    `+ task
     `= priority 10
     `= created 2026-07-20T09:00:00+08:00
     `= due 2026-07-21T09:00:00+08:00

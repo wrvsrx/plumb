@@ -81,6 +81,12 @@ project as id, facet, and property declarations. They stay source ordered and
 may interleave with ordinary children/content. Semantic positional views skip
 recognized direct declarations; unknown marked owners remain visible content.
 
+When writing declarations, use authoring order: on a non-document owner the id
+comes right after the head, then facets, then properties; at the document root
+properties come first and facets last. Parsing accepts any order. When adding a
+declaration, insert it before the first later-ranked declaration and never move
+existing ones, even when they are out of order.
+
 ## Links
 
 `->` is the sole Link inline kind. With one non-declaration element, its rich
@@ -206,8 +212,8 @@ A list item becomes a task through direct leaf `+ task`:
 
 ```plumb
 `- Implement parser
- `+ task
  `@ write-parser
+ `+ task
  `= created 2026-09-02T09:00:00+08:00
  `= due 2026-09-03T09:00:00+08:00
  `= depends #design Project Plan.plumb#review
@@ -230,8 +236,8 @@ titles need no group.
 
 ```plumb
 `- 14:00--15:00 Parser review
- `+ event
  `@ review
+ `+ event
  `= date 2026-09-02
  `= timezone +08:00
  `= tasks #write-parser
