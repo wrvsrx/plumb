@@ -1268,7 +1268,7 @@ fn green_revision_supports_structural_edits_without_an_absolute_tree() {
         .add_explicit_id("work.plumb", source.find("Event").unwrap())
         .unwrap();
     workspace
-        .convert_list_item_to_task(
+        .convert_item_to_task(
             "work.plumb",
             source.find("Ordinary").unwrap(),
             "2026-09-05T11:00:00+08:00",
@@ -4021,7 +4021,7 @@ fn task_authoring_accepts_hash_and_explicit_sections() {
     for source in ["`# Section\n\n Body\n", "`- Section\n `+ section\n\n Body\n"] {
         let mut workspace = Workspace::new();
         workspace.insert("tasks.plumb", 1, source);
-        let conversion = workspace.convert_list_item_to_task("tasks.plumb", source.find("Section").unwrap(), "2026-10-23T09:00:00+08:00").unwrap();
+        let conversion = workspace.convert_item_to_task("tasks.plumb", source.find("Section").unwrap(), "2026-10-23T09:00:00+08:00").unwrap();
         let edited = apply_single_edit(source, &conversion);
         workspace.insert("tasks.plumb", 2, &edited);
         let output = workspace.documents.get(&normalize(Path::new("tasks.plumb"))).unwrap().current.as_ref().unwrap();
@@ -4041,7 +4041,7 @@ fn task_authoring_operations_convert_items_and_add_created() {
 
     let nested_offset = source.find("Nested").unwrap();
     let conversion = workspace
-        .convert_list_item_to_task("tasks.plumb", nested_offset, timestamp)
+        .convert_item_to_task("tasks.plumb", nested_offset, timestamp)
         .unwrap();
     assert_eq!(conversion.document_changes[0].expected_revision, 7);
     let edit = &conversion.document_changes[0].edits[0];
@@ -4052,7 +4052,7 @@ fn task_authoring_operations_convert_items_and_add_created() {
     );
 
     let outer_conversion = workspace
-        .convert_list_item_to_task("tasks.plumb", source.find("Outer").unwrap(), timestamp)
+        .convert_item_to_task("tasks.plumb", source.find("Outer").unwrap(), timestamp)
         .unwrap();
     assert!(
             outer_conversion.document_changes[0].edits[0]
@@ -4091,7 +4091,7 @@ fn task_authoring_operations_use_valid_syntax_while_semantics_are_pending() {
         .unwrap();
     assert!(workspace.get("tasks.plumb").unwrap().current.is_none());
     assert!(workspace
-        .convert_list_item_to_task(
+        .convert_item_to_task(
             "tasks.plumb",
             list_source.find("Convert").unwrap(),
             timestamp
@@ -4119,7 +4119,7 @@ fn authoring_operations_preserve_formatter_fixed_points() {
     let mut conversion_workspace = Workspace::new();
     conversion_workspace.insert("conversion.plumb", 1, conversion_source);
     let conversion = conversion_workspace
-        .convert_list_item_to_task(
+        .convert_item_to_task(
             "conversion.plumb",
             conversion_source.find("Convert").unwrap(),
             timestamp,
@@ -5465,7 +5465,7 @@ fn rejects_ambiguous_or_invalid_event_shorthand() {
 }
 
 #[test]
-fn converts_event_shorthand_list_item_in_place() {
+fn converts_event_shorthand_item_in_place() {
     let source = "`- 2026-05-21T11:10--11:20 relax: phone\n";
     let mut workspace = Workspace::new();
     workspace.insert("agenda.plumb", 7, source);
@@ -5525,7 +5525,7 @@ fn converts_event_shorthand_list_item_in_place() {
             "{rich}"
         );
 
-    // A list item that is already an event is left alone.
+    // An item that is already an event is left alone.
     workspace.insert("done.plumb", 10, "`- 11:00--11:20 review\n\n `+ event\n");
     assert_eq!(
         workspace.convert_event_shorthand("done.plumb", 5, now),
@@ -5536,7 +5536,7 @@ fn converts_event_shorthand_list_item_in_place() {
     workspace.insert("plain.plumb", 11, "11:00--11:20 review\n");
     assert_eq!(
         workspace.convert_event_shorthand("plain.plumb", 3, now),
-        Err(EventShorthandError::ListItemNotFound)
+        Err(EventShorthandError::ItemNotFound)
     );
 }
 
@@ -7187,7 +7187,7 @@ fn edit_operations_write_declarations_in_authoring_order() {
 
     let operations = [
         workspace
-            .convert_list_item_to_task("order.plumb", offset("Plain"), timestamp)
+            .convert_item_to_task("order.plumb", offset("Plain"), timestamp)
             .unwrap(),
         workspace
             .set_task_status("order.plumb", offset("Work"), TaskStatus::Done, timestamp)
@@ -7250,7 +7250,7 @@ fn edit_operations_never_move_existing_declarations() {
     let converted = apply_workspace_edit(
         source,
         &workspace
-            .convert_list_item_to_task("odd.plumb", 2, "2026-11-24T10:00:00+08:00")
+            .convert_item_to_task("odd.plumb", 2, "2026-11-24T10:00:00+08:00")
             .unwrap(),
     );
     let parsed = parse(&converted);

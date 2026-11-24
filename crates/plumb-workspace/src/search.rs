@@ -774,7 +774,7 @@ impl Workspace {
                         task_owner: Some(if fact.document_task {
                             TaskOwner::Document
                         } else {
-                            TaskOwner::ListItem
+                            TaskOwner::Item
                         }),
                         title: fact.title.clone(),
                         path: fact.key.path.clone(),
@@ -1526,7 +1526,7 @@ impl SemanticSearchFilter {
         let mut context = Context::default();
         context.add_variable_from_value(
             "tags",
-            self.tags.tags(path, (task.owner == TaskOwner::ListItem).then_some(task.range.start)).to_vec(),
+            self.tags.tags(path, (task.owner == TaskOwner::Item).then_some(task.range.start)).to_vec(),
         );
         context.add_variable_from_value("path", display_workspace_path(root, path));
         context.add_variable_from_value(

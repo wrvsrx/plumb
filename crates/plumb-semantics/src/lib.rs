@@ -30,32 +30,53 @@ mod tasks;
 mod text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListItemFacet {
+pub(crate) enum ItemFacet {
     None,
     Task,
     Event,
     Conflict,
 }
 
-pub(crate) fn list_item_facet(block: &plumb_syntax::ParsedBlock) -> ListItemFacet {
+/// Whether `block` is an item (standard semantics 1.1): a `-`, `.` or `#`
+/// owner in body position that is not a table row or cell.
+pub(crate) fn is_item(
+    block: &plumb_syntax::ParsedBlock,
+    table_parts: &std::collections::HashSet<usize>,
+) -> bool {
+    block
+        .mark
+        .as_ref()
+        .is_some_and(|mark| matches!(mark.marker.as_str(), "-" | "." | "#"))
+        && !table_parts.contains(&block.range.start)
+}
+
+pub(crate) fn item_facet(block: &plumb_syntax::ParsedBlock) -> ItemFacet {
     let Some(mark) = &block.mark else {
-        return ListItemFacet::None;
+        return ItemFacet::None;
     };
     if !matches!(mark.marker.as_str(), "-" | "." | "#") {
-        return ListItemFacet::None;
+        return ItemFacet::None;
     }
     match (has_facet(block, "task"), has_facet(block, "event")) {
-        (false, false) => ListItemFacet::None,
-        (true, false) => ListItemFacet::Task,
-        (false, true) => ListItemFacet::Event,
-        (true, true) => ListItemFacet::Conflict,
+        (false, false) => ItemFacet::None,
+        (true, false) => ItemFacet::Task,
+        (false, true) => ItemFacet::Event,
+        (true, true) => ItemFacet::Conflict,
     }
 }
 
 pub(crate) fn table_structural_item_starts(
     valid: plumb_syntax::SemanticDocument<'_>,
 ) -> std::collections::HashSet<usize> {
-    let tables = tables::analyze_tables(valid);
+    table_part_starts(&valid.syntax().blocks)
+}
+
+/// Start offsets of table rows and cells (standard semantics 1.1): structural
+/// parts that are not items even when spelled with an item marker.
+pub(crate) fn table_part_starts(
+    blocks: &[plumb_syntax::Block],
+) -> std::collections::HashSet<usize> {
+    let tables = tables::analyze_table_blocks(blocks);
     tables
         .tables
         .iter()

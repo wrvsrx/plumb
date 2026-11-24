@@ -54,7 +54,7 @@ impl TaskDurationTotals {
         if !self.complete {
             return None;
         }
-        if owner == TaskOwner::ListItem && id.is_none() {
+        if owner == TaskOwner::Item && id.is_none() {
             return Some(0.0);
         }
         Some(
@@ -116,7 +116,7 @@ impl Workspace {
         let items = output
             .anchors()
             .iter()
-            .filter(|a| a.list_item && !event_owners.contains(&a.range.start))
+            .filter(|a| a.item && !event_owners.contains(&a.range.start))
             .map(|a| AgendaItem {
                 path: path.to_owned(),
                 id: Some(a.id.value),
@@ -172,7 +172,7 @@ impl Workspace {
         let mut annotations = Vec::new();
         let accounting = self.document_accounting(&path)?;
         let pending = accounting.pending;
-        if !output.tasks().tasks.is_empty() || output.anchors().iter().any(|a| a.list_item) {
+        if !output.tasks().tasks.is_empty() || output.anchors().iter().any(|a| a.item) {
             let issue_sources = accounting.issues;
             let specialized_owners: BTreeSet<_> = output
                 .tasks()
@@ -181,7 +181,7 @@ impl Workspace {
                 .map(|task| task.range().start)
                 .chain(output.events().events.iter().map(|event| event.range.start))
                 .collect();
-            for anchor in output.anchors().iter().filter(|a| a.list_item) {
+            for anchor in output.anchors().iter().filter(|a| a.item) {
                 if specialized_owners.contains(&anchor.range.start) {
                     continue;
                 }

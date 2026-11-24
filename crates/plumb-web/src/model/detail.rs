@@ -57,7 +57,7 @@ impl WebWorkspace {
                     .tasks
                     .iter()
                     .find(|task| {
-                        task.owner == plumb_semantics::TaskOwner::ListItem
+                        task.owner == plumb_semantics::TaskOwner::Item
                             && task.source_key() == start
                     })
                     .map_or(start, |task| task.range.start)
@@ -65,7 +65,7 @@ impl WebWorkspace {
         };
         let task = tasks.tasks.iter().find(|task| match start {
             Some(start) => {
-                task.owner == plumb_semantics::TaskOwner::ListItem && task.range.start == start
+                task.owner == plumb_semantics::TaskOwner::Item && task.range.start == start
             }
             None => task.owner == plumb_semantics::TaskOwner::Document,
         });
@@ -75,7 +75,7 @@ impl WebWorkspace {
                 .iter()
                 .filter(|child| {
                     child.depth == parent.depth + 1
-                        && child.owner == plumb_semantics::TaskOwner::ListItem
+                        && child.owner == plumb_semantics::TaskOwner::Item
                         && child.range.start >= parent.range.start
                         && child.range.end <= parent.range.end
                 })

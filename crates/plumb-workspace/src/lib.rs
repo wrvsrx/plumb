@@ -269,7 +269,7 @@ pub enum EventEditError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventShorthandError {
     StaleOrInvalidDocument,
-    ListItemNotFound,
+    ItemNotFound,
     EventAlreadyExists,
     InvalidShorthand,
     InvalidInterval,
@@ -2362,7 +2362,7 @@ impl Workspace {
             .filter(|entry| entry.parsed.is_valid() && entry.current.is_some())
             .ok_or(EventShorthandError::StaleOrInvalidDocument)?;
         let item = own_deepest_green_marked_block(entry.parsed.green(), offset, &["-", ".", "#"])
-            .ok_or(EventShorthandError::ListItemNotFound)?;
+            .ok_or(EventShorthandError::ItemNotFound)?;
         if item
             .block
             .attributes()
@@ -2459,7 +2459,7 @@ impl Workspace {
             );
         }
         if converted == 0 {
-            return Err(EventShorthandError::ListItemNotFound);
+            return Err(EventShorthandError::ItemNotFound);
         }
         Ok(WorkspaceEdit {
             document_changes: vec![DocumentEdit {

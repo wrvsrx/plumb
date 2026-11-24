@@ -42,7 +42,7 @@ fn deduplicates_then_splits_by_item_before_category_and_task_aggregation() {
 }
 
 #[test]
-fn referenced_list_item_inherits_document_category() {
+fn referenced_item_inherits_document_category() {
     let mut w = Workspace::new();
     w.insert(
         "/notes/items.plumb",

@@ -194,9 +194,9 @@ fn batch_totals_match_document_annotations_without_resident_target_documents() {
     let annotations = memory.document_durations(path).unwrap().value;
     for (index, owner, id) in [
         (0, TaskOwner::Document, None),
-        (1, TaskOwner::ListItem, Some("a")),
-        (2, TaskOwner::ListItem, Some("b")),
-        (4, TaskOwner::ListItem, None),
+        (1, TaskOwner::Item, Some("a")),
+        (2, TaskOwner::Item, Some("b")),
+        (4, TaskOwner::Item, None),
     ] {
         assert_eq!(
             DurationValue::Seconds(totals.seconds_for(path, owner, id).unwrap()),
@@ -208,7 +208,7 @@ fn batch_totals_match_document_annotations_without_resident_target_documents() {
     assert_eq!(
         disk.task_duration_totals()
             .unwrap()
-            .seconds_for(path, TaskOwner::ListItem, Some("a")),
+            .seconds_for(path, TaskOwner::Item, Some("a")),
         Some(0.0)
     );
     disk.begin_document_revision("/notes/day.plumb", 2, EVENT)

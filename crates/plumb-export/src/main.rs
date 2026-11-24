@@ -320,7 +320,7 @@ fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOut
             let Block::Parsed(block) = block else {
                 unreachable!("a list group contains only parsed item blocks")
             };
-            debug_assert!(block.mark.is_some(), "a list item has a mark");
+            debug_assert!(block.mark.is_some(), "an item has a mark");
             let mut contents = Vec::new();
             let task = analysis
                 .tasks()

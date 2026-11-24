@@ -297,8 +297,8 @@ fn direct_block_attribute_context(
                     push_block_pair_completion(&mut completions, !duplicate,
                         "event-category", "agenda accounting category");
                 }
-                match crate::list_item_facet(owner) {
-                    crate::ListItemFacet::Task => {
+                match crate::item_facet(owner) {
+                    crate::ItemFacet::Task => {
                         for (key, detail) in task_attribute_pairs() {
                             push_block_pair_completion(
                                 &mut completions,
@@ -308,7 +308,7 @@ fn direct_block_attribute_context(
                             );
                         }
                     }
-                    crate::ListItemFacet::Event => {
+                    crate::ItemFacet::Event => {
                         for (key, detail) in event_attribute_pairs() {
                             push_block_pair_completion(
                                 &mut completions,
@@ -616,7 +616,7 @@ fn event_title_context_in_blocks(
         let Block::Parsed(block) = block else {
             continue;
         };
-        if crate::list_item_facet(block) == crate::ListItemFacet::Event
+        if crate::item_facet(block) == crate::ItemFacet::Event
             && offset == block.content.range.end
         {
             let view = crate::owner_semantic_view(&block.content);
@@ -741,7 +741,7 @@ fn task_dependency_context_in_blocks(
             continue;
         };
         if block.mark.is_some() {
-            if crate::list_item_facet(block) == crate::ListItemFacet::Task {
+            if crate::item_facet(block) == crate::ItemFacet::Task {
                 let attrs = crate::block_declarations(block);
                 let value = attrs.items.iter().find_map(|item| match item {
                     AttrItem::Pair { key, value, .. } if key == "depends" => Some(value),

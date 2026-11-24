@@ -366,7 +366,7 @@ fn collect_blocks(
         let scoped_context =
             scoped_context.with_attributes(&crate::block_declarations(block).items);
         let is_event = !table_items.contains(&block.range.start)
-            && crate::list_item_facet(block) == crate::ListItemFacet::Event;
+            && crate::item_facet(block) == crate::ItemFacet::Event;
 
         if is_event {
             let diagnostic_start = output.diagnostics.len();
@@ -512,7 +512,7 @@ fn collect_detail_lines(blocks: &[Block], lines: &mut Vec<String>) {
     for block in blocks {
         match block {
             Block::Parsed(block) => {
-                if crate::list_item_facet(block) == crate::ListItemFacet::Event {
+                if crate::item_facet(block) == crate::ItemFacet::Event {
                     continue;
                 }
                 let text = plain_text(&block.content).trim().to_string();

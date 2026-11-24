@@ -38,7 +38,7 @@ fn category_is_owner_local_and_preserves_invalid_declarations() {
             .map(String::as_str),
         Some("relax")
     );
-    assert!(anchors.get(0).unwrap().list_item);
+    assert!(anchors.get(0).unwrap().item);
     assert!(anchors.get(1).unwrap().category.invalid);
     assert!(anchors.get(2).unwrap().category.invalid);
     assert_eq!(anchors.get(2).unwrap().category.declarations.len(), 2);
@@ -46,14 +46,14 @@ fn category_is_owner_local_and_preserves_invalid_declarations() {
 }
 
 #[test]
-fn list_item_category_inherits_document_and_parent_item() {
+fn item_category_inherits_document_and_parent_item() {
     let source = "`= event-category work\n`- Parent\n `@ parent\n `= event-category work\n `- Child\n  `@ child\n `- Override\n  `@ override\n  `= event-category personal\n  `- Grandchild\n   `@ grandchild\n`- Sibling\n `@ sibling\n `= event-category work\n";
     let output = analyze_document(parse(source).valid_syntax().unwrap());
     assert_eq!(output.document_category().values, vec!["work"]);
     let categories = output
         .anchors()
         .iter()
-        .filter(|anchor| anchor.list_item)
+        .filter(|anchor| anchor.item)
         .map(|anchor| anchor.category.values.clone())
         .collect::<Vec<_>>();
     assert_eq!(
@@ -186,4 +186,43 @@ fn classification_completion_replaces_current_inline_value_only() {
             assert_eq!(query, prefix);
         }
     }
+}
+
+/// Standard semantics 1.1: items are body `-`, `.` and `#` owners; table rows
+/// and cells are structural parts even when spelled with `-`.
+#[test]
+fn anchors_mark_items_but_not_table_parts() {
+    let source = "`- Bullet\n `@ bullet\n\n`. Ordered\n `@ ordered\n\n`# Section\n `@ section\n\n`|\n `-\n  `@ row\n\n  `- Cell\n   `@ cell\n\n`note Generic\n `@ generic\n";
+    let parsed = plumb_syntax::parse(source);
+    assert!(parsed.is_valid(), "{:?}", parsed.diagnostics);
+    let output = plumb_semantics::analyze_document(parsed.valid_syntax().unwrap());
+    let flags = output
+        .anchors()
+        .iter()
+        .map(|anchor| (anchor.id.value.clone(), anchor.item))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        flags,
+        [
+            ("bullet".to_string(), true),
+            ("ordered".to_string(), true),
+            ("section".to_string(), true),
+            ("row".to_string(), false),
+            ("cell".to_string(), false),
+            ("generic".to_string(), false),
+        ]
+    );
+}
+
+/// Standard semantics 1.1 and 10: a `#` section is an item and can be a task.
+#[test]
+fn section_items_become_item_tasks() {
+    let source = "`# Plan\n `+ task\n\n Body\n";
+    let parsed = plumb_syntax::parse(source);
+    let output = plumb_semantics::analyze_document(parsed.valid_syntax().unwrap());
+    let tasks = &output.tasks().tasks;
+    assert_eq!(tasks.len(), 1);
+    let task = tasks.get(0).unwrap();
+    assert_eq!(task.owner, plumb_semantics::TaskOwner::Item);
+    assert_eq!(task.title, "Plan");
 }

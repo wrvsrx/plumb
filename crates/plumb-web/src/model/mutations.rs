@@ -63,7 +63,7 @@ impl WebWorkspace {
                     .tasks()
                     .tasks
                     .iter()
-                    .any(|task| task.owner == plumb_semantics::TaskOwner::ListItem && task.range.start == *offset);
+                    .any(|task| task.owner == plumb_semantics::TaskOwner::Item && task.range.start == *offset);
                 if !indexed {
                     return Err("task position changed; refresh before retrying".to_string());
                 }
@@ -157,7 +157,7 @@ impl WebWorkspace {
                     .tasks()
                     .tasks
                     .iter()
-                    .any(|task| task.owner == plumb_semantics::TaskOwner::ListItem && task.range.start == *offset);
+                    .any(|task| task.owner == plumb_semantics::TaskOwner::Item && task.range.start == *offset);
                 if !indexed {
                     return Err("task position changed; refresh before retrying".to_string());
                 }
@@ -300,7 +300,7 @@ impl WebWorkspace {
                     task.id.as_ref().is_some_and(|field| field.value == *id)
                 }
                 WebTaskLocator::Offset { offset } => {
-                    task.owner == plumb_semantics::TaskOwner::ListItem
+                    task.owner == plumb_semantics::TaskOwner::Item
                         && task.range.start == *offset
                 }
             })

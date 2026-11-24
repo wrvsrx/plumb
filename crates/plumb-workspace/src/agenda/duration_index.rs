@@ -387,9 +387,9 @@ impl DurationIndex {
                 inputs.insert(
                     InputKey::Identity(item.clone()),
                     InputValue::Identity {
-                        valid: anchors.len() == 1 && anchor.list_item,
+                        valid: anchors.len() == 1 && anchor.item,
                         task: anchors.len() == 1
-                            && anchor.list_item
+                            && anchor.item
                             && task_ids.contains(&Some(id)),
                     },
                 );

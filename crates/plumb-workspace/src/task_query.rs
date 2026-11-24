@@ -1530,7 +1530,7 @@ mod tests {
             let child = page
                 .tasks
                 .iter()
-                .find(|task| task.task.owner == TaskOwner::ListItem)
+                .find(|task| task.task.owner == TaskOwner::Item)
                 .unwrap();
             assert!(child.directly_blocking.is_empty());
         }

@@ -191,7 +191,7 @@ impl AccountingReader for AccountingContext {
             path: from.to_owned(),
         };
         match resolved {
-            ResolvedTarget::Anchor { path, id, anchor } if anchor.list_item => {
+            ResolvedTarget::Anchor { path, id, anchor } if anchor.item => {
                 result.valid = true;
                 result.is_task = self.is_task(workspace, &path, Some(&id))?;
                 result.category = if anchor.category.declarations.is_empty() {

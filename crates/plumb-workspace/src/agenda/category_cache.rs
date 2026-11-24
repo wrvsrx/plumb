@@ -141,7 +141,7 @@ impl Workspace {
             .resolve_task_reference_target(path, target)
             .map_err(|e| e.to_string())?
         {
-            ResolvedTarget::Anchor { path, id, anchor } if anchor.list_item => {
+            ResolvedTarget::Anchor { path, id, anchor } if anchor.item => {
                 value.valid = true;
                 value.is_task = context.is_task(self, &path, Some(&id))?;
                 value.category = if anchor.category.declarations.is_empty() {

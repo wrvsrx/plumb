@@ -104,9 +104,12 @@ fn shift_inline_content(content: &mut InlineContent, delta: isize) {
 }
 
 pub fn analyze_tables<'a>(valid: impl Into<SemanticDocument<'a>>) -> TableOutput {
-    let valid = valid.into();
+    analyze_table_blocks(&valid.into().syntax().blocks)
+}
+
+pub(crate) fn analyze_table_blocks(blocks: &[Block]) -> TableOutput {
     let mut output = TableOutput::default();
-    collect_tables(valid.syntax().blocks.iter(), &mut output);
+    collect_tables(blocks.iter(), &mut output);
     output.tables.sort_by_key(|table| table.range.start);
     output
 }

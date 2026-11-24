@@ -33,7 +33,7 @@ pub enum TaskEditError {
     TaskBlocked,
     InvalidRecurrence,
     InvalidTimestamp,
-    ListItemNotFound,
+    ItemNotFound,
     TaskAlreadyExists,
     CreatedAlreadyExists,
     GeneratedInvalid,
@@ -50,8 +50,8 @@ impl std::fmt::Display for TaskEditError {
             Self::TaskBlocked => "task is blocked by open dependencies",
             Self::InvalidRecurrence => "task recurrence is invalid",
             Self::InvalidTimestamp => "operation timestamp is invalid",
-            Self::ListItemNotFound => "task list item was not found",
-            Self::TaskAlreadyExists => "the list item is already a task",
+            Self::ItemNotFound => "task item was not found",
+            Self::TaskAlreadyExists => "the item is already a task",
             Self::CreatedAlreadyExists => "the task already has a created timestamp",
             Self::GeneratedInvalid => "the generated task edit is invalid",
             Self::InvalidFocusHistory => "task focus history is invalid",
@@ -73,7 +73,7 @@ impl From<TaskEditError> for WorkspaceOperationError<TaskEditError> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TaskRef {
     pub path: PathBuf,
-    /// None identifies the document task, never an anonymous list item.
+    /// None identifies the document task, never an anonymous item.
     pub id: Option<String>,
 }
 
@@ -546,7 +546,7 @@ impl Workspace {
         self.task_status_edit(entry, &path, &task, status, timestamp, None)
     }
 
-    pub fn convert_list_item_to_task(
+    pub fn convert_item_to_task(
         &self,
         path: impl AsRef<Path>,
         offset: usize,
@@ -562,7 +562,7 @@ impl Workspace {
             .filter(|entry| entry.parsed.is_valid())
             .ok_or(TaskEditError::StaleOrInvalidDocument)?;
         let item = own_deepest_green_marked_block(entry.parsed.green(), offset, &["-", ".", "#"])
-            .ok_or(TaskEditError::ListItemNotFound)?;
+            .ok_or(TaskEditError::ItemNotFound)?;
         if item
             .block
             .attributes()
@@ -1301,7 +1301,7 @@ fn focus_task_at(
 // These declaration edits preserve the selected owner marker. This proof belongs
 // to the operation, not an adapter guessing identity from a refreshed offset.
 fn retain_focus_task(mut edit: WorkspaceEdit, path: &Path, task: &TaskRecord) -> WorkspaceEdit {
-    if task.owner == TaskOwner::ListItem && task.id.is_none() {
+    if task.owner == TaskOwner::Item && task.id.is_none() {
         edit.retained_task = Some(crate::TaskSourceRef { path: path.to_path_buf(), start: task.source_key() });
     }
     edit
@@ -1359,7 +1359,7 @@ fn task_declaration(
 ) -> Result<Option<OwnedDeclaration>, plumb_edit::EditError> {
     match task.owner {
         TaskOwner::Document => green_root_declaration(green, key),
-        TaskOwner::ListItem => green_declaration_at(green, task.range.clone(), key),
+        TaskOwner::Item => green_declaration_at(green, task.range.clone(), key),
     }
 }
 

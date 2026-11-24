@@ -2894,7 +2894,7 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].record.range.start, records[1].record.range.start);
         assert_eq!(records[0].record.owner, TaskOwner::Document);
-        assert_eq!(records[1].record.owner, TaskOwner::ListItem);
+        assert_eq!(records[1].record.owner, TaskOwner::Item);
     }
 
     #[test]

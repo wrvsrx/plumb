@@ -2558,9 +2558,9 @@ impl LanguageServer for ServerState {
                 }
                 for (title, edit) in [
                     (
-                        "Convert list item to task",
+                        "Convert item to task",
                         self.workspace
-                            .convert_list_item_to_task(&path, offset, &timestamp),
+                            .convert_item_to_task(&path, offset, &timestamp),
                     ),
                     (
                         "Add task created timestamp",
@@ -2594,7 +2594,7 @@ impl LanguageServer for ServerState {
                         .tasks()
                         .tasks
                         .iter()
-                        .filter(|task| task.owner == plumb_semantics::TaskOwner::ListItem && task.range.start <= offset && offset <= task.range.end)
+                        .filter(|task| task.owner == plumb_semantics::TaskOwner::Item && task.range.start <= offset && offset <= task.range.end)
                         .max_by_key(|task| task.range.start)
                 }) };
                 for (status, title, preferred) in [

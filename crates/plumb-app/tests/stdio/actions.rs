@@ -740,7 +740,7 @@ fn offers_task_authoring_refactor_actions() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|action| action["title"] == "Convert list item to task")
+        .find(|action| action["title"] == "Convert item to task")
         .unwrap();
     assert_eq!(conversion["kind"], "refactor.rewrite");
     let inserted = conversion["edit"]["documentChanges"][0]["edits"][0]["newText"]

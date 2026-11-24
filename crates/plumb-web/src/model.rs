@@ -1910,7 +1910,7 @@ fn task_range_in(
         .find(|task| match locator {
             WebTaskLocator::Document => task.owner == plumb_semantics::TaskOwner::Document,
             WebTaskLocator::Id { id } => task.id.as_ref().is_some_and(|field| field.value == *id),
-            WebTaskLocator::Offset { offset } => task.owner == plumb_semantics::TaskOwner::ListItem && task.range.start == *offset,
+            WebTaskLocator::Offset { offset } => task.owner == plumb_semantics::TaskOwner::Item && task.range.start == *offset,
         })
         .map(|task| task.range.clone())
         .ok_or_else(|| "task is no longer available".to_string())

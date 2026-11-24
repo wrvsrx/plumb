@@ -732,7 +732,7 @@ fn inserting_a_new_declaration_uses_the_anchor_separator_and_indent() {
 }
 
 #[test]
-fn refuses_to_rewrite_a_declaration_whose_children_are_not_list_items() {
+fn refuses_to_rewrite_a_declaration_whose_children_are_not_value_items() {
     // `= focused` with a non-`-` child is not a representable scalar/list
     // shape: setting it fails explicitly instead of discarding the child,
     // while removal stays well defined.

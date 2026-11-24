@@ -131,7 +131,7 @@ impl TaskStatus {
 pub enum TaskOwner {
     Document,
     #[default]
-    ListItem,
+    Item,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,10 +316,10 @@ impl TaskOutput {
     pub fn list_task_at(&self, start: usize) -> Option<crate::SemanticRecordView<'_, TaskRecord>> {
         let candidate = self.tasks.view_at_start(start)?;
         match candidate.owner() {
-            TaskOwner::ListItem => Some(candidate),
+            TaskOwner::Item => Some(candidate),
             TaskOwner::Document => {
                 self.tasks.views().nth(1).filter(|task| {
-                    task.owner() == TaskOwner::ListItem && task.range().start == start
+                    task.owner() == TaskOwner::Item && task.range().start == start
                 })
             }
         }
@@ -658,17 +658,17 @@ fn collect_blocks(
             continue;
         };
         let facet = if table_items.contains(&block.range.start) {
-            crate::ListItemFacet::None
+            crate::ItemFacet::None
         } else {
-            crate::list_item_facet(block)
+            crate::item_facet(block)
         };
-        let is_task = facet == crate::ListItemFacet::Task;
-        if facet == crate::ListItemFacet::Conflict {
-            let mark = block.mark.as_ref().expect("a list item has a mark");
+        let is_task = facet == crate::ItemFacet::Task;
+        if facet == crate::ItemFacet::Conflict {
+            let mark = block.mark.as_ref().expect("an item has a mark");
             output.diagnostics.push(Diagnostic {
                 code: "facet.task-event-conflict",
                 severity: DiagnosticSeverity::Warning,
-                message: "a list item cannot have both task and event facets".to_string(),
+                message: "an item cannot have both task and event facets".to_string(),
                 range: crate::block_declarations(block)
                     .range
                     .unwrap_or(mark.marker_range.clone()),
@@ -863,8 +863,8 @@ fn focus_field(source: &str, children: &[Block], items: &[AttrItem]) -> TaskFocu
                 continue;
             };
             let range = trim_source_range(source, &entry.content.range);
-            let marker_is_list_item = entry.mark.as_ref().is_some_and(|mark| mark.marker == "-");
-            if !marker_is_list_item || !entry.children.is_empty() {
+            let marker_is_value_item = entry.mark.as_ref().is_some_and(|mark| mark.marker == "-");
+            if !marker_is_value_item || !entry.children.is_empty() {
                 push_focus_problem(&mut focus, FocusProblemCode::Invalid, range, Vec::new());
                 continue;
             }
@@ -1484,7 +1484,7 @@ mod tests {
         assert_eq!(document.focused.intervals.len(), 2);
         assert!(tasks[1..]
             .iter()
-            .all(|task| task.owner == TaskOwner::ListItem && !task.is_focused()));
+            .all(|task| task.owner == TaskOwner::Item && !task.is_focused()));
         assert!(output.diagnostics.is_empty());
     }
 
@@ -1871,7 +1871,7 @@ mod tests {
     }
 
     #[test]
-    fn non_document_task_facets_require_list_items_and_specialized_markers_are_ordinary() {
+    fn non_document_task_facets_require_items_and_specialized_markers_are_ordinary() {
         let source = "`note Not a task\n  `+ task\n\n`task Legacy marker\n\n`. Work\n `+ task\n";
         let parsed = parse(source);
         assert!(parsed.is_valid(), "{:?}", parsed.diagnostics);

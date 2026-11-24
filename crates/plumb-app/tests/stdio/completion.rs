@@ -735,20 +735,20 @@ fn completes_task_and_event_only_from_the_list_marker() {
     assert!(response(&output, 3)["result"].is_null());
     assert!(response(&output, 4)["result"].is_null());
 
-    let list_item_items = response(&output, 5)["result"].as_array().unwrap();
-    assert_eq!(list_item_items.len(), 4);
-    assert_eq!(list_item_items[1]["label"], "Task");
-    assert_eq!(list_item_items[2]["label"], "Event");
-    assert_eq!(list_item_items[3]["label"], "Link");
-    assert_eq!(list_item_items[1]["insertTextMode"], 1);
-    assert_eq!(list_item_items[2]["insertTextMode"], 1);
-    assert_eq!(list_item_items[0]["label"], "Section");
-    let task_text = list_item_items[1]["textEdit"]["newText"].as_str().unwrap();
+    let item_completions = response(&output, 5)["result"].as_array().unwrap();
+    assert_eq!(item_completions.len(), 4);
+    assert_eq!(item_completions[1]["label"], "Task");
+    assert_eq!(item_completions[2]["label"], "Event");
+    assert_eq!(item_completions[3]["label"], "Link");
+    assert_eq!(item_completions[1]["insertTextMode"], 1);
+    assert_eq!(item_completions[2]["insertTextMode"], 1);
+    assert_eq!(item_completions[0]["label"], "Section");
+    let task_text = item_completions[1]["textEdit"]["newText"].as_str().unwrap();
     assert!(task_text.starts_with("`- ${1:Task}"));
     assert!(task_text.contains(" `+ task"));
     assert!(task_text.contains(" `= created "));
     assert_eq!(
-        list_item_items[2]["textEdit"]["newText"],
+        item_completions[2]["textEdit"]["newText"],
         "`- ${1:09:00} ${2:Event}\n\n  `+ event"
     );
     assert!(response(&output, 6)["result"].is_null());
@@ -1171,7 +1171,7 @@ fn completes_document_task_paths_from_root_sequence_declarations() {
 }
 
 #[test]
-fn completes_event_category_at_document_and_list_item_levels() {
+fn completes_event_category_at_document_and_item_levels() {
     let root = unique_temp_dir();
     std::fs::create_dir_all(&root).unwrap();
     let document = root.join("category.plumb");

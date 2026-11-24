@@ -53,7 +53,7 @@ pub enum AnchorKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorRecord {
     pub category: crate::Category,
-    pub list_item: bool,
+    pub item: bool,
     pub id: SourceBacked<String>,
     pub kind: AnchorKind,
     pub range: Range<usize>,
@@ -85,7 +85,7 @@ impl<'a> crate::SemanticRecordView<'a, AnchorRecord> {
 
     /// Accounting target eligibility and category validity affect task totals.
     pub fn duration_inputs_equal(self, other: Self) -> bool {
-        self.record.list_item == other.record.list_item
+        self.record.item == other.record.item
             && self.record.category == other.record.category
     }
 
@@ -611,7 +611,7 @@ impl DocumentOutput {
             .clone()
     }
 
-    /// Distinct valid categories declared by the document and every list item.
+    /// Distinct valid categories declared by the document and every item.
     pub fn event_category_values(&self) -> Vec<String> {
         fn collect(
             blocks: &[plumb_syntax::Block],
@@ -1884,10 +1884,12 @@ fn collect_document_records(
 ) -> RecordOutput {
     let mut output = RecordOutput::default();
     let mut first_ids: HashMap<String, Range<usize>> = HashMap::new();
+    let table_parts = crate::table_part_starts(&document.blocks);
     collect_blocks(
         source,
         &document.blocks,
         headings,
+        &table_parts,
         &root_category,
         &mut first_ids,
         &mut output,
@@ -2041,6 +2043,7 @@ fn collect_blocks(
     source: &str,
     blocks: &[Block],
     headings: &HeadingOutput,
+    table_parts: &std::collections::HashSet<usize>,
     inherited_category: &crate::Category,
     first_ids: &mut HashMap<String, Range<usize>>,
     output: &mut RecordOutput,
@@ -2063,6 +2066,7 @@ fn collect_blocks(
                     collect_anchor(
                         source,
                         Some(parsed),
+                        crate::is_item(parsed, table_parts),
                         &effective_category,
                         &crate::block_declarations(parsed),
                         kind,
@@ -2078,6 +2082,7 @@ fn collect_blocks(
                         source,
                         std::slice::from_ref(child),
                         headings,
+                        table_parts,
                         &effective_category,
                         first_ids,
                         output,
@@ -2089,6 +2094,7 @@ fn collect_blocks(
                     collect_anchor(
                         source,
                         None,
+                            false,
                         &crate::Category::default(),
                         &Attributes::default(),
                         AnchorKind::VerbatimBlock,
@@ -2123,6 +2129,7 @@ fn collect_inlines(
                         collect_anchor(
                             source,
                             None,
+                            false,
                             &crate::Category::default(),
                             &crate::declarations::inline_declarations(content),
                         AnchorKind::Inline,
@@ -2138,6 +2145,7 @@ fn collect_inlines(
                         collect_anchor(
                             source,
                             None,
+                            false,
                             &crate::Category::default(),
                             &attrs,
                             AnchorKind::Inline,
@@ -2197,6 +2205,7 @@ fn collect_inlines(
                     collect_anchor(
                         source,
                         None,
+                            false,
                         &crate::Category::default(),
                         &Attributes::default(),
                         AnchorKind::Inline,
@@ -2460,6 +2469,7 @@ fn resource_source(
 fn collect_anchor(
     source: &str,
     owner: Option<&plumb_syntax::ParsedBlock>,
+    item: bool,
     effective_category: &crate::Category,
     attrs: &Attributes,
     kind: AnchorKind,
@@ -2489,20 +2499,12 @@ fn collect_anchor(
         first_ids.insert(value.clone(), value_range.clone());
     }
     output.anchors.push(AnchorRecord {
-        category: if owner.is_some_and(|o| {
-            o.mark
-                .as_ref()
-                .is_some_and(|m| matches!(m.marker.as_str(), "-" | "." | "#"))
-        }) {
+        category: if item {
             effective_category.clone()
         } else {
             owner.map(|o| crate::Category::from_blocks(&o.children)).unwrap_or_default()
         },
-        list_item: owner.is_some_and(|o| {
-            o.mark
-                .as_ref()
-                .is_some_and(|m| matches!(m.marker.as_str(), "-" | "." | "#"))
-        }),
+        item,
         id,
         kind,
         range,
