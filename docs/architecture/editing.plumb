@@ -99,6 +99,16 @@
   只有 syntax筛选作用，facet或kind含义仍由semantics/workspace判断。需要相邻上下文的conversion通过green query取得
   同一parent下一个direct sibling的absolute range与OwnedBlock；top-level sibling允许跨shard查找。
 
+ declaration slot policy 实现 standard semantics 2.1 的 authoring order，由 plumb-edit 唯一计算插入位置。direct
+  leaf `"@"、leaf `"+"、任意 `"=" child 分别具有 rank 0、1、2；document 根层只有 property rank 0 与 facet rank 1。
+  其他 children 不参与排序。新增 declaration 的 slot 为首个 rank 更大的 declaration 之前，否则为最后一个
+  declaration 之后，否则为 owner head 之后。OwnedBlock 只提供按 slot 插入的 insert_declaration/set_declaration，
+  不向 consumer 暴露 first/last/prepend 等位置选择；全新构造的 block 由 with_attributes 按 rank 稳定排序。
+  source-level insertion（set_owned_declaration、insert_green_block_attribute、marked owner rewrite 与 root
+  declaration transaction）使用同一 slot 并只插入新 declaration bytes；分隔按相邻 sibling marker 选择紧凑或 blank
+  separator，结果必须是 formatter fixed point。已有 declarations 只能原位替换或删除，任何 edit 都不得移动它们，
+  已有乱序保持不变。
+
  当一次 domain mutation需要在同一 root subtree中对应多个semantic records时，plumb-edit接受root与有序absolute
   complete target ranges，一次 ownership后返回与输入同序的 owned-tree index paths。所有 target必须位于root owning
   shard并对应完整 descendant（root自身 path为空）；workspace只按 path修改OwnedBlock，不得用range重建syntax topology。
@@ -189,8 +199,8 @@
 
   列表任务的 create/move 若显式选择 Document task 为 parent，shared editing 将其映射到文档根层插入位置；不构造整文件列表 wrapper。文档任务本身不能作为 after sibling。
 
-  根层声明按连续 properties 组及紧随的 facets 组划分区域；空行不打断组，正文打断区域，facet 后的 property 开始下一区域。光标落在声明或子结构内时选择所属区域，空白行不匹配。新增 property 追加在本区域 properties 后、facets 前；新增 facet 追加在 facets 后。已有字段全局原位更新，不搬动或合并区域，不重排已有声明。
-   无光标时选择文件开头的第一区域；开头没有声明时创建区域。无 metadata 的文件允许在 offset 0 创建区域。LSP 将 cursor byte offset 传入共享编辑层，CLI/Web 使用默认区域。formatter 负责本区域分隔与缩进，区域外源码保留，支持 LF/CRLF。
+  根层声明按连续 properties 组及紧随的 facets 组划分区域；空行不打断组，正文打断区域，facet 后的 property 开始下一区域。光标落在声明或子结构内时选择所属区域，空白行不匹配。新增声明按 declaration slot policy 在本区域内定位：新增 property 插入在区域首个 facet 前，新增 facet 追加在区域末尾。已有字段全局原位更新，不搬动或合并区域，不重排已有声明，也不重新渲染区域内既有声明。
+   无光标时选择文件开头的第一区域；开头没有声明时创建区域。无 metadata 的文件允许在 offset 0 创建区域。LSP 将 cursor byte offset 传入共享编辑层，CLI/Web 使用默认区域。插入的分隔与缩进由 edit layer 决定并保持 formatter fixed point，区域外源码保留，支持 LF/CRLF。
 
   Event authoring 接受 start 存在而 end 缺省的开放区间，使用 compact START-- 并写入 date/timezone；更新 end 后变成闭区间，移除 end 恢复开放区间。at 与 start/end 互斥。已有 shorthand conversion 的下一 sibling end 推断规则不变，不能把 source event 的开放区间解析与快捷转换混为一谈。
 
