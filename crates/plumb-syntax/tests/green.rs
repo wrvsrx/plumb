@@ -125,15 +125,16 @@ fn shard_identity_never_follows_ordinal_across_insert_delete_or_merge() {
 }
 
 #[test]
-fn change_fields_distinguish_text_declarations_children_and_offset_projection() {
+fn change_fields_distinguish_text_children_and_offset_projection() {
     let source = "`note First\n `= key value\n`note Last\n";
     let old = GreenDocument::parse(source);
     let text = old.reparse(source.replace("First", "Other"));
     assert!(text.changes.changed_fields.text_fields);
-    assert!(!text.changes.changed_fields.declarations);
     assert!(!text.changes.changed_fields.direct_children);
-    let declaration = old.reparse(source.replace("value", "updated"));
-    assert!(declaration.changes.changed_fields.declarations);
+    // A changed leaf child is a text change; syntax has no declaration notion.
+    let leaf = old.reparse(source.replace("value", "updated"));
+    assert!(leaf.changes.changed_fields.text_fields);
+    assert!(!leaf.changes.changed_fields.direct_children);
     let children = old.reparse(source.replace(" `= key value\n", ""));
     assert!(children.changes.changed_fields.direct_children);
     let prefix = old.reparse(format!("`note Prefix\n{source}"));

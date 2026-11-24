@@ -2,10 +2,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, Duration, FixedOffset, SecondsFormat, TimeZone, Timelike};
-use plumb_syntax::{
-    AttrItem, AttrValue, Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent, ParsedBlock,
-    SemanticDocument, ValidGreenDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent, ParsedBlock, SemanticDocument, ValidGreenDocument};
+use crate::declarations::{AttrItem, AttrValue};
 use serde::{Deserialize, Serialize};
 
 use crate::document::stringify_target;
@@ -553,12 +551,13 @@ fn document_task_record<'a>(
                 });
             }
         }
-        let mut focus = focus_field(local_source, &document.blocks, &document.attrs.items);
+        let document_attrs = crate::blocks_declarations(&document.blocks);
+        let mut focus = focus_field(local_source, &document.blocks, &document_attrs.items);
         if focus.present {
             shift_focus(&mut focus, offset as isize);
             focus_occurrences.push(focus);
         }
-        for item in &document.attrs.items {
+        for item in &document_attrs.items {
             if let AttrItem::Pair { range, .. } = item {
                 if field_diagnostics.iter().any(|diagnostic| {
                     diagnostic.range.start <= range.start + offset
@@ -670,10 +669,8 @@ fn collect_blocks(
                 code: "facet.task-event-conflict",
                 severity: DiagnosticSeverity::Warning,
                 message: "a list item cannot have both task and event facets".to_string(),
-                range: mark
-                    .attrs
+                range: crate::block_declarations(block)
                     .range
-                    .clone()
                     .unwrap_or(mark.marker_range.clone()),
                 related: Vec::new(),
             });
@@ -681,7 +678,7 @@ fn collect_blocks(
         if is_task {
             let mut task = task_record(source, block, task_depth);
             task.ancestors = ancestors.clone();
-            let attrs = &block.mark.as_ref().expect("task is a marked block").attrs;
+            let attrs = crate::block_declarations(block);
             collect_task_diagnostics(&task, attrs.items.as_slice(), output);
             output.tasks.push(task);
         }
@@ -705,7 +702,7 @@ fn collect_blocks(
 
 fn task_record(source: &str, block: &ParsedBlock, depth: usize) -> TaskRecord {
     let mark = block.mark.as_ref().expect("task is a marked block");
-    let attrs = &mark.attrs;
+    let attrs = &crate::block_declarations(block);
     TaskRecord {
         category: crate::Category::from_blocks(&block.children),
         range: block.range.clone(),

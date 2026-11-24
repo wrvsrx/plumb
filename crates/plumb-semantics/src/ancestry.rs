@@ -19,7 +19,7 @@ pub(crate) fn ancestor_label(block: &ParsedBlock) -> Option<NodeAncestor> {
     (!title.is_empty()).then(|| NodeAncestor {
         start: block.range.start,
         title,
-        facet: block.mark.as_ref().is_some_and(|mark| mark.attrs.has_class("task") || mark.attrs.has_class("event")),
+        facet: block.mark.is_some() && (crate::has_facet(block, "task") || crate::has_facet(block, "event")),
     })
 }
 

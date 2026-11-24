@@ -1,8 +1,6 @@
 use std::ops::Range;
 
-use plumb_syntax::{
-    Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent, SemanticDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent, SemanticDocument};
 
 use crate::{RelativeSemanticRecord, SemanticDiagnostics, SemanticRecordView, SemanticRecords};
 

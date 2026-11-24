@@ -80,10 +80,9 @@ impl ParsedDocument {
                 roots.push(range);
             }
         }
-        let built = retain_blocks(&self.source, &self.syntax.blocks, &roots);
+        let built = retain_blocks(&self.syntax.blocks, &roots);
         ValidRegions {
             syntax: Document {
-                attrs: crate::parser::attributes_from_blocks(&self.source, &built),
                 blocks: built,
                 range: self.syntax.range.clone(),
             },
@@ -162,9 +161,8 @@ impl SemanticDocument<'_> {
         }
         let mut roots = excluded.to_vec();
         roots.sort_by_key(|range| range.start);
-        let blocks = retain_blocks(self.source, &self.syntax.blocks, &roots);
+        let blocks = retain_blocks(&self.syntax.blocks, &roots);
         let syntax = Document {
-            attrs: crate::parser::attributes_from_blocks(self.source, &blocks),
             blocks,
             range: self.syntax.range.clone(),
         };
@@ -175,9 +173,9 @@ impl SemanticDocument<'_> {
     }
 }
 
-fn retain_blocks(source: &str, blocks: &[Block], roots: &[Range<usize>]) -> Vec<Block> {
+fn retain_blocks(blocks: &[Block], roots: &[Range<usize>]) -> Vec<Block> {
     // Postorder construction avoids recursive traversal and does not clone
-    // discarded subtrees. Attribute projections are rebuilt from survivors.
+    // discarded subtrees.
     enum Work<'a> {
         Visit(&'a Block),
         Finish(&'a ParsedBlock, usize),
@@ -201,10 +199,7 @@ fn retain_blocks(source: &str, blocks: &[Block], roots: &[Range<usize>]) -> Vec<
             }
             Work::Finish(block, child_start) => {
                 let children = built.split_off(child_start);
-                let mut mark = block.mark.clone();
-                if let Some(mark) = &mut mark {
-                    mark.attrs = crate::parser::attributes_from_blocks(source, &children);
-                }
+                let mark = block.mark.clone();
                 built.push(Block::Parsed(ParsedBlock {
                     range: block.range.clone(),
                     mark,

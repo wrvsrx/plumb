@@ -1,6 +1,6 @@
 use crate::lossless::build_lossless;
 use crate::syntax::{
-    AttrItem, AttrValue, Attributes, Block, Diagnostic, Document, Inline, InlineContent, Mark,
+    Block, Diagnostic, Document, Inline, InlineContent, Mark,
     ParsedBlock, ParsedDocument, SourceRange, VerbatimBlock,
 };
 
@@ -50,8 +50,7 @@ pub fn parse(source: impl Into<String>) -> ParsedDocument {
     let source = source.into();
     let (syntax, diagnostics) = {
         let mut parser = Parser::new(&source);
-        let mut syntax = parser.parse_document();
-        project_attributes(&source, &mut syntax);
+        let syntax = parser.parse_document();
         parser
             .diagnostics
             .sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.range.end));
@@ -345,12 +344,10 @@ fn incremental_parse_with_plan(
     shift_tokens(&mut suffix_tokens, suffix_delta);
     tokens.append(&mut suffix_tokens);
 
-    let mut syntax = Document {
-        attrs: Default::default(),
+    let syntax = Document {
         blocks,
         range: 0..source.len(),
     };
-    project_attributes(&source, &mut syntax);
     let document = ParsedDocument {
         lossless: crate::syntax::LosslessTree {
             range: 0..source.len(),
@@ -402,7 +399,6 @@ fn crosses_boundary(range: &SourceRange, boundary: &SourceRange) -> bool {
 }
 
 fn shift_document(document: &mut Document, delta: isize) {
-    shift_attributes(&mut document.attrs, delta);
     shift_range(&mut document.range, delta);
     shift_blocks(&mut document.blocks, delta);
 }
@@ -472,36 +468,6 @@ fn shift_inline_content(content: &mut InlineContent, delta: isize) {
 fn shift_mark(mark: &mut Mark, delta: isize) {
     shift_range(&mut mark.range, delta);
     shift_range(&mut mark.marker_range, delta);
-    shift_attributes(&mut mark.attrs, delta);
-}
-
-pub(crate) fn shift_attributes(attributes: &mut Attributes, delta: isize) {
-    if let Some(range) = &mut attributes.range {
-        shift_range(range, delta);
-    }
-    for item in &mut attributes.items {
-        match item {
-            AttrItem::Id {
-                value_range, range, ..
-            }
-            | AttrItem::Class {
-                value_range, range, ..
-            } => {
-                shift_range(value_range, delta);
-                shift_range(range, delta);
-            }
-            AttrItem::Pair {
-                key_range,
-                value,
-                range,
-                ..
-            } => {
-                shift_range(key_range, delta);
-                shift_range(&mut value.range, delta);
-                shift_range(range, delta);
-            }
-        }
-    }
 }
 
 pub(crate) fn shift_diagnostics(diagnostics: &mut [Diagnostic], delta: isize) {
@@ -591,11 +557,10 @@ impl<'a> Parser<'a> {
         }
 
         while levels.len() > 1 {
-            close_level(self.source, &mut levels);
+            close_level(&mut levels);
         }
         let blocks = levels.pop().expect("root level exists").blocks;
         Document {
-            attrs: Default::default(),
             blocks,
             range: 0..self.source.len(),
         }
@@ -632,7 +597,7 @@ impl<'a> Parser<'a> {
             }
         } else if effective_indent < current_indent {
             while levels.len() > 1 && effective_indent < levels.last().unwrap().indent {
-                close_level(self.source, levels);
+                close_level(levels);
             }
             if effective_indent != levels.last().unwrap().indent {
                 self.error(
@@ -784,7 +749,7 @@ impl<'a> Parser<'a> {
                     cursor += 1;
                 }
                 b'}' if frames.len() > 1 => {
-                    close_inline_frame(self.source, &mut frames, cursor + 1, cursor);
+                    close_inline_frame(&mut frames, cursor + 1, cursor);
                     cursor += 1;
                 }
                 b'}' => {
@@ -855,7 +820,6 @@ impl<'a> Parser<'a> {
                                 range: introducer..marker_end,
                                 marker: self.source[after..marker_end].to_string(),
                                 marker_range: after..marker_end,
-                                attrs: Default::default(),
                             };
                             if marker_end < range.end {
                                 match self.source.as_bytes()[marker_end] {
@@ -928,7 +892,7 @@ impl<'a> Parser<'a> {
                 "inline group is not closed before the physical line ends",
                 open..range.end,
             );
-            close_inline_frame(self.source, &mut frames, range.end, range.end);
+            close_inline_frame(&mut frames, range.end, range.end);
         }
         InlineContent::from_items(range, frames.pop().unwrap().items)
     }
@@ -1074,7 +1038,6 @@ fn classify_block_dispatch(source: &str, start: usize, end: usize) -> Option<Cla
         range: start..marker_end,
         marker: source[after..marker_end].to_string(),
         marker_range: after..marker_end,
-        attrs: Default::default(),
     };
     if marker_end == end {
         return Some(classified(BlockDispatch::Parsed {
@@ -1136,7 +1099,6 @@ impl InlineFrame {
 }
 
 fn close_inline_frame(
-    source: &str,
     frames: &mut Vec<InlineFrame>,
     range_end: usize,
     content_end: usize,
@@ -1148,10 +1110,7 @@ fn close_inline_frame(
         .as_ref()
         .map_or(frame.open, |mark| mark.range.start);
     let content = InlineContent::from_items(frame.open + 1..content_end, frame.items);
-    let mut mark = frame.mark;
-    if let Some(mark) = &mut mark {
-        mark.attrs = attributes_from_inlines(source, &content);
-    }
+    let mark = frame.mark;
     let group = Inline::Group {
         range: range_start..range_end,
         mark,
@@ -1180,14 +1139,10 @@ impl Level {
     }
 }
 
-fn close_level(source: &str, levels: &mut Vec<Level>) {
+fn close_level(levels: &mut Vec<Level>) {
     let level = levels.pop().expect("nested level exists");
     let mut owner = level.owner.expect("nested level has an owner");
     owner.children = level.blocks;
-    let attrs = attributes_from_blocks(source, &owner.children);
-    if let Some(mark) = &mut owner.mark {
-        mark.attrs = attrs;
-    }
     if let Some(last) = owner.children.last() {
         owner.range.end = last.range().end;
     }
@@ -1274,140 +1229,6 @@ fn find_full_verbatim_close(
     None
 }
 
-fn project_attributes(source: &str, document: &mut Document) {
-    document.attrs = attributes_from_blocks(source, &document.blocks);
-}
-
-pub(crate) fn attributes_from_blocks(source: &str, blocks: &[Block]) -> Attributes {
-    attributes_from_items(blocks.iter().filter_map(|block| {
-        let Block::Parsed(block) = block else {
-            return None;
-        };
-        if !block.children.is_empty() {
-            None
-        } else {
-            let mut item = declaration_from_content(source, block.mark.as_ref()?, &block.content)?;
-            *attr_range_mut(&mut item) = block.range.clone();
-            Some(item)
-        }
-    }))
-}
-
-pub fn attributes_from_inlines(source: &str, content: &InlineContent) -> Attributes {
-    attributes_from_items(content.items.iter().filter_map(|inline| {
-        let Inline::Group {
-            range,
-            mark: Some(mark),
-            content,
-            ..
-        } = inline
-        else {
-            return None;
-        };
-        let mut item = declaration_from_content(source, mark, content)?;
-        *attr_range_mut(&mut item) = range.clone();
-        Some(item)
-    }))
-}
-
-fn attributes_from_items(items: impl Iterator<Item = AttrItem>) -> Attributes {
-    let items = items.collect::<Vec<_>>();
-    let range = match (items.first(), items.last()) {
-        (Some(first), Some(last)) => attr_range(first).start..attr_range(last).end,
-        _ => return Attributes::default(),
-    };
-    Attributes {
-        range: Some(range),
-        items,
-    }
-}
-
-fn declaration_from_content(
-    source: &str,
-    mark: &Mark,
-    content: &InlineContent,
-) -> Option<AttrItem> {
-    let elements = content
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, inline)| !inline.is_whitespace() && !is_direct_declaration(inline))
-        .collect::<Vec<_>>();
-    match mark.marker.as_str() {
-        "@" | "+" if elements.len() == 1 => {
-            let value = content_from_element(elements[0].1);
-            let value_text = plain_scalar(&value)?;
-            let value_range = value.range.clone();
-            let range = mark.range.start..value_range.end;
-            if mark.marker == "@" {
-                Some(AttrItem::Id {
-                    value: value_text,
-                    value_range,
-                    range,
-                })
-            } else {
-                Some(AttrItem::Class {
-                    value: value_text,
-                    value_range,
-                    range,
-                })
-            }
-        }
-        "=" if elements.len() >= 2 => {
-            let key_content = content_from_element(elements[0].1);
-            let key = plain_scalar(&key_content)?;
-            if key.is_empty() {
-                return None;
-            }
-            let value_content = content_from_elements(content, &elements[1..]);
-            let value_range = value_content.range.clone();
-            let value = value_content.plain_text();
-            Some(AttrItem::Pair {
-                key,
-                key_range: key_content.range.clone(),
-                value: AttrValue {
-                    decoded: value,
-                    raw: source[value_range.clone()].to_string(),
-                    range: value_range.clone(),
-                    quoted: true,
-                },
-                range: mark.range.start..value_range.end,
-            })
-        }
-        _ => None,
-    }
-}
-
-fn is_direct_declaration(inline: &Inline) -> bool {
-    matches!(
-        inline,
-        Inline::Group {
-            mark: Some(mark),
-            ..
-        } if matches!(mark.marker.as_str(), "@" | "+" | "=")
-    )
-}
-
-fn content_from_element(inline: &Inline) -> InlineContent {
-    InlineContent::from_items(crate::inline_range(inline).clone(), vec![inline.clone()])
-}
-
-fn content_from_elements(content: &InlineContent, elements: &[(usize, &Inline)]) -> InlineContent {
-    let (first, last) = (elements.first().unwrap().0, elements.last().unwrap().0);
-    let range = crate::inline_range(elements.first().unwrap().1).start
-        ..crate::inline_range(elements.last().unwrap().1).end;
-    let mut items = Vec::new();
-    for inline in &content.items[first..=last] {
-        if is_direct_declaration(inline)
-            || (inline.is_whitespace() && items.last().is_some_and(Inline::is_whitespace))
-        {
-            continue;
-        }
-        items.push(inline.clone());
-    }
-    InlineContent::from_items(range, items)
-}
-
 pub fn plain_scalar(content: &InlineContent) -> Option<String> {
     let content = content.trim_boundary_padding();
     if let [Inline::Group {
@@ -1431,20 +1252,4 @@ pub fn plain_scalar(content: &InlineContent) -> Option<String> {
             )
         })
         .then(|| content.plain_text())
-}
-
-fn attr_range(item: &AttrItem) -> &SourceRange {
-    match item {
-        AttrItem::Id { range, .. }
-        | AttrItem::Class { range, .. }
-        | AttrItem::Pair { range, .. } => range,
-    }
-}
-
-fn attr_range_mut(item: &mut AttrItem) -> &mut SourceRange {
-    match item {
-        AttrItem::Id { range, .. }
-        | AttrItem::Class { range, .. }
-        | AttrItem::Pair { range, .. } => range,
-    }
 }

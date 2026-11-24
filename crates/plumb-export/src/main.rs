@@ -8,7 +8,8 @@ use plumb_semantics::{
     DocumentOutput, InlineStyleKind, LinkSpelling, ListGroup, ListKind, MetadataBlock,
     MetadataEntry, MetadataValue, TableRecord, TaskState,
 };
-use plumb_syntax::{parse, AttrItem, Attributes, Block, Inline, InlineContent, ParsedBlock};
+use plumb_semantics::{block_declarations, inline_declarations, AttrItem, Attributes};
+use plumb_syntax::{parse, Block, Inline, InlineContent, ParsedBlock};
 use serde_json::{json, Map, Value};
 
 pub fn run_cli(args: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -230,10 +231,8 @@ fn lower_block_refs(blocks: &[&Block], analysis: &DocumentOutput) -> Vec<Value> 
         }
         match blocks[index] {
             Block::Verbatim(block) => {
-                let attrs = block
-                    .mark
-                    .as_ref()
-                    .map_or_else(Attributes::default, |mark| mark.attrs.clone());
+                // Raw blocks own no declarations.
+                let attrs = Attributes::default();
                 if analysis
                     .math()
                     .math_at_node_start(block.range.start)
@@ -276,7 +275,7 @@ fn has_owner_attrs(block: &ParsedBlock) -> bool {
     block
         .mark
         .as_ref()
-        .is_some_and(|m| !m.attrs.items.is_empty())
+        .is_some_and(|_| !block_declarations(block).items.is_empty())
         || !plumb_semantics::TagSet::from_blocks(&block.children)
             .values
             .is_empty()
@@ -294,7 +293,7 @@ fn lower_definition_list(
             let Block::Parsed(block) = block else {
                 unreachable!("a definition list contains only parsed definition blocks")
             };
-            let mark = block.mark.as_ref().expect("a definition has a mark");
+            debug_assert!(block.mark.is_some(), "a definition has a mark");
             let mut body = lower_body(block, analysis);
             if let Some(inline_body) = &definition.inline_body {
                 body.insert(
@@ -305,7 +304,7 @@ fn lower_definition_list(
             if has_owner_attrs(block) {
                 body = vec![json!({
                     "t": "Div",
-                    "c": [owner_attrs(block, lower_attrs(&mark.attrs, None)), body],
+                    "c": [owner_attrs(block, lower_attrs(&block_declarations(block), None)), body],
                 })];
             }
             json!([lower_inlines(&definition.term, analysis), [body],])
@@ -321,7 +320,7 @@ fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOut
             let Block::Parsed(block) = block else {
                 unreachable!("a list group contains only parsed item blocks")
             };
-            let mark = block.mark.as_ref().expect("a list item has a mark");
+            debug_assert!(block.mark.is_some(), "a list item has a mark");
             let mut contents = Vec::new();
             let task = analysis
                 .tasks()
@@ -339,7 +338,7 @@ fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOut
                 }
                 title.push(json!({
                     "t": "Span",
-                    "c": [owner_attrs(block, lower_task_attrs(&mark.attrs)), inlines],
+                    "c": [owner_attrs(block, lower_task_attrs(&block_declarations(block))), inlines],
                 }));
                 contents.push(json!({ "t": "Para", "c": title }));
             } else if !block.content.is_empty() {
@@ -347,14 +346,14 @@ fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOut
             }
             contents.extend(lower_body(block, analysis));
             if task.is_some()
-                || (event.is_some() && !has_unconsumed_facet_attrs(&mark.attrs, "event") && plumb_semantics::TagSet::from_blocks(&block.children).values.is_empty())
+                || (event.is_some() && !has_unconsumed_facet_attrs(&block_declarations(block), "event") && plumb_semantics::TagSet::from_blocks(&block.children).values.is_empty())
                 || !has_owner_attrs(block)
             {
                 contents
             } else {
                 vec![json!({
                     "t": "Div",
-                    "c": [owner_attrs(block, if event.is_some() { lower_event_attrs(&mark.attrs) } else { lower_attrs(&mark.attrs, None) }), contents],
+                    "c": [owner_attrs(block, if event.is_some() { lower_event_attrs(&block_declarations(block)) } else { lower_attrs(&block_declarations(block), None) }), contents],
                 })]
             }
         })
@@ -391,7 +390,8 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
         return;
     }
     if let Some(heading) = analysis.headings().heading_at_node_start(block.range.start) {
-        let attrs = &block.mark.as_ref().expect("heading has mark").attrs;
+        debug_assert!(block.mark.is_some(), "heading has mark");
+        let attrs = &block_declarations(block);
         output.push(json!({
             "t": "Header",
             "c": [heading.level, owner_attrs(block, lower_facet_attrs(attrs, "section")), lower_inlines(&block.content, analysis)],
@@ -405,7 +405,7 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
         .quote_at_node_start(block.range.start)
         .is_some()
     {
-        let mark = block.mark.as_ref().expect("a quote has a mark");
+        debug_assert!(block.mark.is_some(), "a quote has a mark");
         let mut contents = Vec::new();
         if !block.content.is_empty() {
             contents.push(json!({ "t": "Para", "c": lower_inlines(&block.content, analysis) }));
@@ -414,7 +414,7 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
         if has_owner_attrs(block) {
             contents = vec![json!({
                 "t": "Div",
-                "c": [owner_attrs(block, lower_attrs(&mark.attrs, None)), contents],
+                "c": [owner_attrs(block, lower_attrs(&block_declarations(block), None)), contents],
             })];
         }
         output.push(json!({ "t": "BlockQuote", "c": contents }));
@@ -429,7 +429,7 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
         contents.extend(lower_body(block, analysis));
         output.push(json!({
             "t": "Div",
-            "c": [owner_attrs(block, lower_attrs(&mark.attrs, (mark.marker != "()").then_some(mark.marker.as_str()))), contents],
+            "c": [owner_attrs(block, lower_attrs(&block_declarations(block), (mark.marker != "()").then_some(mark.marker.as_str()))), contents],
         }));
     } else {
         let mut contents =
@@ -446,7 +446,7 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
 }
 
 fn lower_table(block: &ParsedBlock, table: &TableRecord, analysis: &DocumentOutput) -> Value {
-    let mark = block.mark.as_ref().expect("a table has a mark");
+    debug_assert!(block.mark.is_some(), "a table has a mark");
     let syntax_rows = plumb_semantics::body_children(block)
         .filter_map(parsed_dash)
         .collect::<Vec<_>>();
@@ -477,7 +477,7 @@ fn lower_table(block: &ParsedBlock, table: &TableRecord, analysis: &DocumentOutp
     json!({
         "t": "Table",
         "c": [
-            owner_attrs(block, lower_attrs(&mark.attrs, None)),
+            owner_attrs(block, lower_attrs(&block_declarations(block), None)),
             caption,
             colspecs,
             [["", [], []], rows[..header_count]],
@@ -494,7 +494,7 @@ fn lower_table_row(
 ) -> Value {
     let attrs = row.mark.as_ref().map_or_else(
         || json!(["", [], []]),
-        |mark| lower_table_attrs(&mark.attrs),
+        |_| lower_table_attrs(&block_declarations(row)),
     );
     let attrs = owner_attrs(row, attrs);
     let cells = if record.compact {
@@ -518,7 +518,7 @@ fn lower_table_row(
                     Block::Parsed(cell) => cell
                         .mark
                         .as_ref()
-                        .map_or_else(Attributes::default, |mark| mark.attrs.clone()),
+                        .map_or_else(Attributes::default, |_| block_declarations(cell)),
                     Block::Verbatim(_) => Attributes::default(),
                 };
                 let blocks = lower_block_refs(&[cell], analysis);
@@ -576,9 +576,8 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
             Inline::Verbatim {
                 range, mark, text, ..
             } => {
-                let attrs = mark
-                    .as_ref()
-                    .map_or_else(Attributes::default, |mark| mark.attrs.clone());
+                // Raw inline owners have no declarations.
+                let attrs = Attributes::default();
                 if let Some(link) = analysis.link_at_node_start(range.start) {
                     output.push(json!({
                         "t": "Link",
@@ -614,14 +613,7 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
                     continue;
                 }
                 let kind = mark.as_ref().map_or("", |mark| mark.marker.as_str());
-                let anonymous_attrs;
-                let attrs = if let Some(mark) = mark {
-                    &mark.attrs
-                } else {
-                    anonymous_attrs =
-                        plumb_syntax::attributes_from_inlines(analysis.syntax().source(), content);
-                    &anonymous_attrs
-                };
+                let attrs = &inline_declarations(content);
                 if let Some(style) = analysis.inline_styles().style_at_node_start(range.start) {
                     let content = lower_group_content(content, analysis);
                     if style.kind() == InlineStyleKind::Mark {

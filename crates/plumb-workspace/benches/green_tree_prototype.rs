@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use plumb_syntax::{
-    AttrItem, Attributes, Block, Diagnostic, Document, Inline, InlineContent, LosslessTree, Mark,
+    Block, Diagnostic, Document, Inline, InlineContent, LosslessTree, Mark,
     ParsedDocument, SourceRange, SyntaxToken,
 };
 
@@ -15,7 +15,6 @@ pub struct GreenDocument {
 
 struct GreenShard {
     byte_len: usize,
-    attributes: Attributes,
     blocks: Vec<Block>,
     diagnostics: Vec<Diagnostic>,
     tokens: Vec<SyntaxToken>,
@@ -49,9 +48,6 @@ impl GreenDocument {
         let mut tokens = std::mem::take(&mut parsed.lossless.tokens)
             .into_iter()
             .peekable();
-        let mut attributes = std::mem::take(&mut parsed.syntax.attrs.items)
-            .into_iter()
-            .peekable();
         let shards = boundaries
             .windows(2)
             .map(|window| {
@@ -67,15 +63,8 @@ impl GreenDocument {
                 let mut shard_tokens =
                     take_while(&mut tokens, |token| token.range.start < range.end);
                 shift_tokens(&mut shard_tokens, delta);
-                let mut shard_attribute_items = take_while(&mut attributes, |attribute| {
-                    attr_range(attribute).start < range.end
-                });
-                let mut shard_attributes =
-                    attributes_from_items(std::mem::take(&mut shard_attribute_items));
-                shift_attributes(&mut shard_attributes, delta);
                 Arc::new(GreenShard {
                     byte_len: range.end - range.start,
-                    attributes: shard_attributes,
                     blocks: shard_blocks,
                     diagnostics: shard_diagnostics,
                     tokens: shard_tokens,
@@ -148,7 +137,6 @@ impl GreenDocument {
         let mut blocks = Vec::new();
         let mut diagnostics = Vec::new();
         let mut tokens = Vec::new();
-        let mut attribute_items = Vec::new();
         let mut offset = 0;
         for shard in &self.shards {
             let delta = offset as isize;
@@ -164,13 +152,9 @@ impl GreenDocument {
             shift_tokens(&mut shard_tokens, delta);
             tokens.append(&mut shard_tokens);
 
-            let mut attrs = shard.attributes.clone();
-            shift_attributes(&mut attrs, delta);
-            attribute_items.append(&mut attrs.items);
             offset += shard.byte_len;
         }
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.range.end));
-        let attributes = attributes_from_items(attribute_items);
         ParsedDocument {
             source: self.source.clone(),
             lossless: LosslessTree {
@@ -178,7 +162,6 @@ impl GreenDocument {
                 tokens,
             },
             syntax: Document {
-                attrs: attributes,
                 blocks,
                 range: 0..self.source.len(),
             },
@@ -279,22 +262,6 @@ fn is_line_start(source: &str, offset: usize) -> bool {
     offset == 0 || source.as_bytes().get(offset.wrapping_sub(1)) == Some(&b'\n')
 }
 
-fn attributes_from_items(items: Vec<AttrItem>) -> Attributes {
-    let range = match (items.first(), items.last()) {
-        (Some(first), Some(last)) => Some(attr_range(first).start..attr_range(last).end),
-        _ => None,
-    };
-    Attributes { range, items }
-}
-
-fn attr_range(item: &AttrItem) -> &SourceRange {
-    match item {
-        AttrItem::Id { range, .. }
-        | AttrItem::Class { range, .. }
-        | AttrItem::Pair { range, .. } => range,
-    }
-}
-
 fn shift_blocks(blocks: &mut [Block], delta: isize) {
     let mut pending = blocks.iter_mut().rev().collect::<Vec<_>>();
     while let Some(block) = pending.pop() {
@@ -360,36 +327,6 @@ fn shift_inline_content(content: &mut InlineContent, delta: isize) {
 fn shift_mark(mark: &mut Mark, delta: isize) {
     shift_range(&mut mark.range, delta);
     shift_range(&mut mark.marker_range, delta);
-    shift_attributes(&mut mark.attrs, delta);
-}
-
-fn shift_attributes(attributes: &mut Attributes, delta: isize) {
-    if let Some(range) = &mut attributes.range {
-        shift_range(range, delta);
-    }
-    for item in &mut attributes.items {
-        match item {
-            AttrItem::Id {
-                value_range, range, ..
-            }
-            | AttrItem::Class {
-                value_range, range, ..
-            } => {
-                shift_range(value_range, delta);
-                shift_range(range, delta);
-            }
-            AttrItem::Pair {
-                key_range,
-                value,
-                range,
-                ..
-            } => {
-                shift_range(key_range, delta);
-                shift_range(&mut value.range, delta);
-                shift_range(range, delta);
-            }
-        }
-    }
 }
 
 fn shift_diagnostics(diagnostics: &mut [Diagnostic], delta: isize) {

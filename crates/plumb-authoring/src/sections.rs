@@ -1,6 +1,6 @@
 //! Explicit conversion of legacy section ownership and table spellings.
 use plumb_edit::{EditError, TextEdit};
-use plumb_syntax::{AttrItem, Block, Inline, ParsedDocument};
+use plumb_syntax::{Block, Inline, ParsedDocument};
 
 fn level(block: &Block, max: usize, prefix: Option<&str>) -> Option<usize> {
     let Block::Parsed(block) = block else {
@@ -76,34 +76,23 @@ fn canonicalize(blocks: &mut [Block], context: Context) {
         }
         let structural = matches!(context, Context::Table | Context::Row);
         if !structural {
+            let section = block
+                .mark
+                .as_ref()
+                .is_some_and(|mark| matches!(mark.marker.as_str(), "-" | "." | "#"))
+                && plumb_semantics::has_facet(block, "section");
             if let Some(mark) = &mut block.mark {
                 if mark.marker == "table" {
                     mark.marker = "|".into();
                 }
-                if matches!(mark.marker.as_str(), "-" | "." | "#")
-                    && mark.attrs.has_class("section")
-                {
+                if section {
                     mark.marker = "#".into();
-                    let declarations = mark
-                        .attrs
-                        .items
-                        .iter()
-                        .filter_map(|item| match item {
-                            AttrItem::Class { value, range, .. } if value == "section" => {
-                                Some(range.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    block.children.retain(|child| {
-                        !declarations
-                            .iter()
-                            .any(|range| range.start == child.range().start)
-                    });
-                    mark.attrs.items.retain(
-                        |item| !matches!(item, AttrItem::Class { value, .. } if value == "section"),
-                    );
                 }
+            }
+            if section {
+                block
+                    .children
+                    .retain(|child| !plumb_semantics::is_facet(child, "section"));
             }
         }
         let child_context = if matches!(context, Context::Table) {

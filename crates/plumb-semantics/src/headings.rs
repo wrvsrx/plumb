@@ -27,7 +27,7 @@ impl HeadingOutput {
 pub fn is_section(block: &ParsedBlock) -> bool {
     block.mark.as_ref().is_some_and(|mark| {
         mark.marker == "#"
-            || (matches!(mark.marker.as_str(), "-" | ".") && mark.attrs.has_class("section"))
+            || (matches!(mark.marker.as_str(), "-" | ".") && crate::has_facet(block, "section"))
     })
 }
 pub fn analyze_headings<'a>(valid: impl Into<SemanticDocument<'a>>) -> HeadingOutput {

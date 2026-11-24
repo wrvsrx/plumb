@@ -2,10 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use chrono::DateTime;
-use plumb_syntax::{
-    Block, Diagnostic, DiagnosticSeverity, Document, Inline, InlineContent, ParsedBlock,
-    SemanticDocument, ValidGreenDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Document, Inline, InlineContent, ParsedBlock, SemanticDocument, ValidGreenDocument};
 
 use crate::text::{plain_text, shift_inline_content};
 
@@ -98,17 +95,11 @@ fn collect_document_facets(document: &Document, offset: usize, output: &mut Meta
             continue;
         }
         let range = block.range();
-        let facet = document.attrs.items.iter().find_map(|item| match item {
-            plumb_syntax::AttrItem::Class {
-                value,
-                value_range,
-                range: item_range,
-            } if item_range == range && !value.is_empty() => Some((value, value_range)),
-            _ => None,
-        });
+        let facet = crate::declarations::leaf_value_range(block, "+")
+            .filter(|(value, _)| !value.is_empty());
         match facet {
             Some((name, selection)) => output.facets.push(DocumentFacet {
-                name: name.clone(),
+                name,
                 range: range.start + offset..range.end + offset,
                 selection_range: selection.start + offset..selection.end + offset,
             }),

@@ -118,7 +118,6 @@ impl LosslessTree {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Document {
-    pub attrs: Attributes,
     pub blocks: Vec<Block>,
     pub range: SourceRange,
 }
@@ -186,67 +185,6 @@ pub struct Mark {
     pub range: SourceRange,
     pub marker: String,
     pub marker_range: SourceRange,
-    pub attrs: Attributes,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Attributes {
-    pub range: Option<SourceRange>,
-    pub items: Vec<AttrItem>,
-}
-
-impl Attributes {
-    pub fn id(&self) -> Option<&str> {
-        self.items.iter().find_map(|item| match item {
-            AttrItem::Id { value, .. } => Some(value.as_str()),
-            _ => None,
-        })
-    }
-
-    pub fn value(&self, key: &str) -> Option<&str> {
-        self.items.iter().find_map(|item| match item {
-            AttrItem::Pair {
-                key: candidate,
-                value,
-                ..
-            } if candidate == key => Some(value.decoded.as_str()),
-            _ => None,
-        })
-    }
-
-    pub fn has_class(&self, class: &str) -> bool {
-        self.items
-            .iter()
-            .any(|item| matches!(item, AttrItem::Class { value, .. } if value == class))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttrItem {
-    Id {
-        value: String,
-        value_range: SourceRange,
-        range: SourceRange,
-    },
-    Class {
-        value: String,
-        value_range: SourceRange,
-        range: SourceRange,
-    },
-    Pair {
-        key: String,
-        key_range: SourceRange,
-        value: AttrValue,
-        range: SourceRange,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttrValue {
-    pub decoded: String,
-    pub raw: String,
-    pub range: SourceRange,
-    pub quoted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

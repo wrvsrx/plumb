@@ -74,7 +74,16 @@ fn docs_have_explicit_titles() {
         let parsed = parse(source);
         assert!(parsed.is_valid(), "{} must be valid", path.display());
         assert!(
-            parsed.syntax.attrs.value("title").is_some(),
+            parsed.syntax.blocks.iter().any(|block| matches!(
+                block,
+                plumb_syntax::Block::Parsed(block)
+                    if block.mark.as_ref().is_some_and(|mark| mark.marker == "=")
+                        && block.content.positional_elements().count() >= 2
+                        && block.content.positional_elements().next().is_some_and(|key| matches!(
+                            key,
+                            plumb_syntax::Inline::Text { text, .. } if text == "title"
+                        ))
+            )),
             "{} must contain explicit title metadata",
             path.strip_prefix(&root).unwrap_or(&path).display()
         );

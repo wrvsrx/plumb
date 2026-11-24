@@ -3,10 +3,10 @@
 use std::io::{self, Read};
 
 use plumb_edit::{apply_text_edits, replace_owned_inline, OwnedInline};
-use plumb_semantics::{analyze_document, has_embed_facet, owner_semantic_view};
-use plumb_syntax::{
-    attributes_from_inlines, inline_range, parse, AttrItem, Block, Inline, InlineContent,
+use plumb_semantics::{
+    analyze_document, has_embed_facet, inline_declarations, owner_semantic_view, AttrItem,
 };
+use plumb_syntax::{inline_range, parse, Block, Inline, InlineContent};
 
 fn legacy_facet(content: &InlineContent) -> Option<&'static str> {
     content.items.iter().find_map(|inline| {
@@ -68,7 +68,7 @@ fn in_blocks(blocks: &[Block]) -> Result<Option<&Inline>, String> {
     Ok(None)
 }
 
-fn replacement(source: &str, inline: &Inline) -> Result<OwnedInline, String> {
+fn replacement(inline: &Inline) -> Result<OwnedInline, String> {
     let Inline::Group { mark, content, .. } = inline else {
         unreachable!()
     };
@@ -78,7 +78,7 @@ fn replacement(source: &str, inline: &Inline) -> Result<OwnedInline, String> {
             return Err("resource facet on non-link marker requires manual review".into());
         }
         if let Some(facet) = legacy_facet(content) {
-            let attrs = attributes_from_inlines(source, content);
+            let attrs = inline_declarations(content);
             let facets = attrs.items.iter().filter(|item| matches!(item, AttrItem::Class { value, .. } if matches!(value.as_str(), "img" | "file" | "embed"))).count();
             if facets != 1
                 || attrs
@@ -145,7 +145,7 @@ fn replacement(source: &str, inline: &Inline) -> Result<OwnedInline, String> {
             "mixed legacy resource marker and resource facet requires manual review".into(),
         );
     }
-    let attrs = attributes_from_inlines(source, content);
+    let attrs = inline_declarations(content);
     let sources = attrs
         .items
         .iter()
@@ -225,7 +225,7 @@ fn migrate(mut source: String) -> Result<(String, usize), String> {
             plumb_export::export(&source)?;
             return Ok((source, count));
         };
-        let owned = replacement(&source, inline)?;
+        let owned = replacement(inline)?;
         let edit = replace_owned_inline(&parsed, inline_range(inline).clone(), &owned)
             .map_err(|error| format!("{error:?}"))?;
         source = apply_text_edits(source, vec![edit]).map_err(|error| format!("{error:?}"))?;

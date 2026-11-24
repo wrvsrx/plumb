@@ -1,9 +1,7 @@
 use std::ops::Range;
 
-use plumb_syntax::{
-    AttrItem, Attributes, Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent,
-    SemanticDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent, SemanticDocument};
+use crate::declarations::{AttrItem, Attributes};
 
 use crate::{RelativeSemanticRecord, SemanticDiagnostics, SemanticRecordView, SemanticRecords};
 
@@ -77,11 +75,9 @@ fn collect_blocks(blocks: &[Block], inherited: Option<&Attributes>, output: &mut
         match block {
             Block::Verbatim(block) => {
                 if let Some(mark) = &block.mark {
-                    let attrs = if mark.attrs.items.is_empty() {
-                        inherited.unwrap_or(&mark.attrs)
-                    } else {
-                        &mark.attrs
-                    };
+                    // A raw block owns no declarations; it uses its parent's.
+                    let empty = Attributes::default();
+                    let attrs = inherited.unwrap_or(&empty);
                     recognize_verbatim(
                         &mark.marker,
                         attrs,
@@ -93,11 +89,11 @@ fn collect_blocks(blocks: &[Block], inherited: Option<&Attributes>, output: &mut
             }
             Block::Parsed(block) => {
                 collect_inlines(&block.content, output);
-                collect_blocks(
-                    &block.children,
-                    block.mark.as_ref().map(|mark| &mark.attrs),
-                    output,
-                );
+                let attrs = block
+                    .mark
+                    .is_some()
+                    .then(|| crate::block_declarations(block));
+                collect_blocks(&block.children, attrs.as_ref(), output);
             }
         }
     }
@@ -115,7 +111,7 @@ fn collect_inline(inline: &Inline, output: &mut MathOutput) {
             if let Some(mark) = mark {
                 recognize_verbatim(
                     &mark.marker,
-                    &mark.attrs,
+                    &Attributes::default(),
                     range.clone(),
                     MathKind::Inline,
                     output,

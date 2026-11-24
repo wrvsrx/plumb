@@ -1,7 +1,7 @@
 use plumb_syntax::{parse, Block, Inline};
 
 #[test]
-fn adjacency_preserves_each_element_and_projects_direct_declarations() {
+fn adjacency_preserves_each_element_and_keeps_declaration_members_generic() {
     let source = "`node{prefix`!{strong}suffix`@{stable}`={key first `@{nested} second}}\n";
     let parsed = parse(source);
     assert!(parsed.is_valid(), "{:?}", parsed.diagnostics);
@@ -18,8 +18,6 @@ fn adjacency_preserves_each_element_and_projects_direct_declarations() {
         panic!("expected marked group");
     };
     assert_eq!(mark.marker, "node");
-    assert_eq!(mark.attrs.id(), Some("stable"));
-    assert_eq!(mark.attrs.value("key"), Some("first second"));
     assert_eq!(content.positional_elements().count(), 5);
     assert!(matches!(&content.items[0], Inline::Text { text, .. } if text == "prefix"));
     assert!(

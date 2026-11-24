@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::parser::{
-    parse, reusable_boundary, shift_attributes, shift_blocks, shift_diagnostics, shift_tokens,
+    parse, reusable_boundary, shift_blocks, shift_diagnostics, shift_tokens,
     starts_block_dispatch,
 };
 use crate::{
-    AttrItem, Attributes, Diagnostic, Document, LosslessTree, ParsedDocument, SourceChange,
+    Diagnostic, Document, LosslessTree, ParsedDocument, SourceChange,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +56,6 @@ pub struct ShardProjection {
 pub struct SyntaxChangedFields {
     pub text_fields: bool,
     pub direct_children: bool,
-    pub declarations: bool,
     pub structure: bool,
 }
 
@@ -365,7 +364,6 @@ impl GreenDocument {
         let mut blocks = Vec::new();
         let mut diagnostics = Vec::new();
         let mut tokens = Vec::new();
-        let mut attribute_items = Vec::new();
         for view in self.shards() {
             let delta = view.offset as isize;
             let mut shard_blocks = view.shard.parsed.syntax.blocks.clone();
@@ -377,9 +375,6 @@ impl GreenDocument {
             let mut shard_tokens = view.shard.parsed.lossless.tokens.clone();
             shift_tokens(&mut shard_tokens, delta);
             tokens.append(&mut shard_tokens);
-            let mut attrs = view.shard.parsed.syntax.attrs.clone();
-            shift_attributes(&mut attrs, delta);
-            attribute_items.append(&mut attrs.items);
         }
         diagnostics.sort_by_key(|diagnostic| (diagnostic.range.start, diagnostic.range.end));
         ParsedDocument {
@@ -389,7 +384,6 @@ impl GreenDocument {
                 tokens,
             },
             syntax: Document {
-                attrs: attributes_from_items(attribute_items),
                 blocks,
                 range: 0..self.source.len(),
             },
@@ -515,33 +509,6 @@ fn is_line_start(source: &str, offset: usize) -> bool {
     offset == 0 || source.as_bytes().get(offset.wrapping_sub(1)) == Some(&b'\n')
 }
 
-fn attributes_from_items(items: Vec<AttrItem>) -> Attributes {
-    let range = match (items.first(), items.last()) {
-        (Some(first), Some(last)) => Some(attr_range(first).start..attr_range(last).end),
-        _ => None,
-    };
-    Attributes { range, items }
-}
-
-fn attr_range(item: &AttrItem) -> &Range<usize> {
-    match item {
-        AttrItem::Id { range, .. }
-        | AttrItem::Class { range, .. }
-        | AttrItem::Pair { range, .. } => range,
-    }
-}
-
-fn same_declarations(a: &Attributes, b: &Attributes) -> bool {
-    fn value(item: &AttrItem) -> (u8, &str, &str) {
-        match item {
-            AttrItem::Id { value, .. } => (0, "", value.as_str()),
-            AttrItem::Class { value, .. } => (1, "", value.as_str()),
-            AttrItem::Pair { key, value, .. } => (2, key.as_str(), value.decoded.as_str()),
-        }
-    }
-    a.items.iter().map(value).eq(b.items.iter().map(value))
-}
-
 fn changed_fields(before: &[&ParsedDocument], after: &[&ParsedDocument]) -> SyntaxChangedFields {
     use crate::Block;
     let mut fields = SyntaxChangedFields::default();
@@ -550,31 +517,22 @@ fn changed_fields(before: &[&ParsedDocument], after: &[&ParsedDocument]) -> Synt
         return SyntaxChangedFields {
             text_fields: true,
             direct_children: true,
-            declarations: true,
             structure: true,
         };
     }
     for (old, new) in before.iter().zip(after) {
-        fields.declarations |= !same_declarations(&old.syntax.attrs, &new.syntax.attrs);
         fields.structure |= old.is_valid() != new.is_valid();
         let mut stack = vec![(old.syntax.blocks.as_slice(), new.syntax.blocks.as_slice())];
         while let Some((old, new)) = stack.pop() {
             if old.len() != new.len() {
                 fields.direct_children = true;
                 fields.structure = true;
-                // Added children may contain declaration-bearing descendants.
-                fields.declarations = true;
             }
             for (old, new) in old.iter().zip(new) {
                 match (old, new) {
                     (Block::Parsed(old), Block::Parsed(new)) => {
                         fields.structure |= old.mark.as_ref().map(|m| &m.marker)
                             != new.mark.as_ref().map(|m| &m.marker);
-                        let empty = Attributes::default();
-                        fields.declarations |= !same_declarations(
-                            old.mark.as_ref().map_or(&empty, |m| &m.attrs),
-                            new.mark.as_ref().map_or(&empty, |m| &m.attrs),
-                        );
                         fields.text_fields |= old.content != new.content;
                         stack.push((&old.children, &new.children));
                     }
@@ -587,7 +545,6 @@ fn changed_fields(before: &[&ParsedDocument], after: &[&ParsedDocument]) -> Synt
                         fields.structure = true;
                         fields.text_fields = true;
                         fields.direct_children = true;
-                        fields.declarations = true;
                     }
                 }
             }

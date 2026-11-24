@@ -10,7 +10,7 @@
 
  `"plumb-syntax" 为同一 recovered tree 提供 typed recovered/valid views。view 负责安全遍历、source ranges、 marker/head/children/raw-tail 访问，不增加 semantic meaning。历史 attributes 不属于 current recovered/valid view。
 
- declaration projection 属于 `"plumb-semantics"。它按 standard semantics 第 2 节从一个 owner 的 direct leaf `"@"、`"+"、`"=" children 或 inline owner 的 direct marked members 计算 id/facet/property items，每项保存 full owner range 与 precise key/value range，document 根层从各 shard 的 top-level blocks 依 source order 汇总。输入只有该 owner 所在 shard 的 typed syntax 与 source bytes；计算量与 owner 的 direct children/members 数成正比，不读取其它 owner。shard 被替换时随该 shard 的其它 typed facts 一起重算，未改变的 shard 不重算；纯 offset 变化只平移 ranges。projection 不存入 syntax tree，也不因此引入额外 workspace 级缓存。
+ declaration projection 属于 `"plumb-semantics"。它按 standard semantics 第 2 节从一个 owner 的 direct leaf `"@"、`"+"、`"=" children 或 inline owner 的 direct marked members 计算 id/facet/property items，每项保存 full owner range 与 precise key/value range，document 根层从各 shard 的 top-level blocks 依 source order 汇总。输入只有该 owner 的 typed syntax，不读取 source bytes；计算量与 owner 的 direct children/members 数成正比，不读取其它 owner。shard 被替换时随该 shard 的其它 typed facts 一起重算，未改变的 shard 不重算；纯 offset 变化只平移 ranges。projection 不存入 syntax tree，也不因此引入额外 workspace 级缓存。
 
  `"Recovered" view 可用于 completion、selection 和 syntax-aware fixes。`"Valid" view 只有 syntax diagnostics 为空时存在，用于严格 export 与 editing；authoritative semantics/indexes 也可消费 syntax layer 验证后的有效区域。 normalized AST 只在具体 consumer 能证明 typed views 不足时 materialize。
 

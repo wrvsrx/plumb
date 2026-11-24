@@ -6,6 +6,11 @@ pub use tags::{
 mod category;
 pub use category::Category;
 mod citations;
+mod declarations;
+pub use declarations::{
+    block_declarations, blocks_declarations, declared_id, has_facet, inline_declarations, is_facet, AttrItem,
+    AttrValue, Attributes,
+};
 mod definitions;
 mod document;
 #[cfg(feature = "profile-semantic-stages")]
@@ -39,7 +44,7 @@ pub(crate) fn list_item_facet(block: &plumb_syntax::ParsedBlock) -> ListItemFace
     if !matches!(mark.marker.as_str(), "-" | "." | "#") {
         return ListItemFacet::None;
     }
-    match (mark.attrs.has_class("task"), mark.attrs.has_class("event")) {
+    match (has_facet(block, "task"), has_facet(block, "event")) {
         (false, false) => ListItemFacet::None,
         (true, false) => ListItemFacet::Task,
         (false, true) => ListItemFacet::Event,

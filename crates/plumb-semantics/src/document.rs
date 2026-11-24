@@ -3,10 +3,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use plumb_syntax::{
-    AttrItem, Attributes, Block, Diagnostic, DiagnosticSeverity, Document, Inline, InlineContent,
-    ValidDocument, ValidGreenDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Document, Inline, InlineContent, ValidDocument, ValidGreenDocument};
+use crate::declarations::{AttrItem, Attributes};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -2056,7 +2054,7 @@ fn collect_blocks(
                 } else {
                     declared_category
                 };
-                if let Some(mark) = &parsed.mark {
+                if parsed.mark.is_some() {
                     let kind = if headings.heading_at_node_start(parsed.range.start).is_some() {
                         AnchorKind::Heading
                     } else {
@@ -2066,7 +2064,7 @@ fn collect_blocks(
                         source,
                         Some(parsed),
                         &effective_category,
-                        &mark.attrs,
+                        &crate::block_declarations(parsed),
                         kind,
                         parsed.range.clone(),
                         crate::inline_selection_range(&parsed.content),
@@ -2087,12 +2085,12 @@ fn collect_blocks(
                 }
             }
             Block::Verbatim(block) => {
-                if let Some(mark) = &block.mark {
+                if block.mark.is_some() {
                     collect_anchor(
                         source,
                         None,
                         &crate::Category::default(),
-                        &mark.attrs,
+                        &Attributes::default(),
                         AnchorKind::VerbatimBlock,
                         block.range.clone(),
                         block.range.clone(),
@@ -2121,12 +2119,12 @@ fn collect_inlines(
                 let selection_range = crate::positional_elements(content)
                     .first()
                     .map_or_else(|| range.clone(), |element| element.range.clone());
-                if let Some(mark) = mark {
+                if mark.is_some() {
                         collect_anchor(
                             source,
                             None,
                             &crate::Category::default(),
-                            &mark.attrs,
+                            &crate::declarations::inline_declarations(content),
                         AnchorKind::Inline,
                         range.clone(),
                         selection_range.clone(),
@@ -2135,7 +2133,7 @@ fn collect_inlines(
                     );
                 }
                 if crate::has_embed_facet(content) {
-                    let attrs = plumb_syntax::attributes_from_inlines(source, content);
+                    let attrs = crate::declarations::inline_declarations(content);
                     if mark.is_none() {
                         collect_anchor(
                             source,
@@ -2200,7 +2198,7 @@ fn collect_inlines(
                         source,
                         None,
                         &crate::Category::default(),
-                        &mark.attrs,
+                        &Attributes::default(),
                         AnchorKind::Inline,
                         range.clone(),
                         range.clone(),
@@ -2216,7 +2214,7 @@ fn collect_inlines(
                                 text,
                                 text_range: text_range.clone(),
                                 quote_count: *quote_count,
-                                attrs: &mark.attrs,
+                                attrs: &Attributes::default(),
                             },
                             output,
                         );
@@ -2407,7 +2405,7 @@ fn collect_embed(
             path: source_value.value.clone(),
         }
     };
-    let attrs = plumb_syntax::attributes_from_inlines(source, content);
+    let attrs = crate::declarations::inline_declarations(content);
     let explicit = attrs.items.iter().find_map(|item| match item {
         AttrItem::Pair { key, value, .. } if key == "type" => Some(value.decoded.as_str()),
         _ => None,
@@ -3909,12 +3907,17 @@ mod tests {
             panic!("expected parsed block");
         };
         let Inline::Group {
-            mark: Some(mark), ..
+            mark: Some(_),
+            content,
+            ..
         } = &block.content.items[0]
         else {
             panic!("expected marked inline group");
         };
-        assert_eq!(mark.attrs.value("key"), Some("value extra"));
+        assert_eq!(
+            crate::inline_declarations(content).value("key"),
+            Some("value extra")
+        );
     }
 
     #[test]

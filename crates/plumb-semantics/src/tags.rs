@@ -206,11 +206,7 @@ pub(crate) fn analyze_blocks(document: SemanticDocument<'_>) -> TagOutput {
                 range: block.range.clone(),
                 selection_range: crate::inline_selection_range(&block.content),
                 title: crate::semantic_plain_text(&block.content),
-                id: block
-                    .mark
-                    .as_ref()
-                    .and_then(|m| m.attrs.id())
-                    .map(str::to_owned),
+                id: block.mark.as_ref().and_then(|_| crate::declared_id(block)),
                 tags,
             });
         }

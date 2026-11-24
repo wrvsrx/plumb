@@ -85,7 +85,6 @@ pub(crate) fn shift_inline_content(content: &mut InlineContent, delta: isize) {
                     if let Some(mark) = mark {
                         shift_range(&mut mark.range, delta);
                         shift_range(&mut mark.marker_range, delta);
-                        shift_attributes(&mut mark.attrs, delta);
                     }
                     pending.push(content);
                 }
@@ -99,39 +98,9 @@ pub(crate) fn shift_inline_content(content: &mut InlineContent, delta: isize) {
                     if let Some(mark) = mark {
                         shift_range(&mut mark.range, delta);
                         shift_range(&mut mark.marker_range, delta);
-                        shift_attributes(&mut mark.attrs, delta);
                     }
                     shift_range(text_range, delta);
                 }
-            }
-        }
-    }
-}
-
-fn shift_attributes(attributes: &mut plumb_syntax::Attributes, delta: isize) {
-    if let Some(range) = &mut attributes.range {
-        shift_range(range, delta);
-    }
-    for item in &mut attributes.items {
-        match item {
-            plumb_syntax::AttrItem::Id {
-                value_range, range, ..
-            }
-            | plumb_syntax::AttrItem::Class {
-                value_range, range, ..
-            } => {
-                shift_range(value_range, delta);
-                shift_range(range, delta);
-            }
-            plumb_syntax::AttrItem::Pair {
-                key_range,
-                value,
-                range,
-                ..
-            } => {
-                shift_range(key_range, delta);
-                shift_range(&mut value.range, delta);
-                shift_range(range, delta);
             }
         }
     }

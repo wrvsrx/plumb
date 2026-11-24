@@ -1,10 +1,8 @@
 use std::ops::Range;
 
 use plumb_edit::render_authored_text_arguments;
-use plumb_syntax::{
-    AttrItem, AttrValue, Attributes, Block, GreenDocument, Inline, InlineContent, ParsedBlock,
-    ParsedDocument,
-};
+use plumb_syntax::{Block, GreenDocument, Inline, InlineContent, ParsedBlock, ParsedDocument};
+use crate::declarations::{AttrItem, AttrValue, Attributes};
 
 use crate::document::has_uri_scheme;
 use crate::{parse_task_reference_target, TaskReferenceTarget};
@@ -236,6 +234,7 @@ fn direct_block_attribute_context(
     offset: usize,
 ) -> Option<AttributeCompletionContext> {
     let owner_mark = owner.mark.as_ref()?;
+    let owner_attrs = crate::block_declarations(owner);
     for child in &owner.children {
         let Block::Parsed(declaration) = child else {
             continue;
@@ -274,7 +273,7 @@ fn direct_block_attribute_context(
         }
         let mut completions = Vec::new();
         match declaration_mark.marker.as_str() {
-            "@" if query.is_empty() && owner_mark.attrs.id().is_none() => {
+            "@" if query.is_empty() && owner_attrs.id().is_none() => {
                 completions.push(AttributeCompletion {
                     label: "id",
                     new_text: "`@ ".to_string(),
@@ -283,8 +282,7 @@ fn direct_block_attribute_context(
             }
             "=" => {
                 let existing = |key: &str| {
-                    owner_mark
-                        .attrs
+                    owner_attrs
                         .items
                         .iter()
                         .any(|item| matches!(item, AttrItem::Pair { key: existing, .. } if existing == key))
@@ -426,7 +424,7 @@ fn attribute_context_in_inlines(
                     if let Some(context) = inline_member_attribute_context(
                         &mark.marker,
                         content,
-                        &mark.attrs,
+                        &crate::inline_declarations(content),
                         source,
                         offset,
                     ) {
@@ -742,9 +740,10 @@ fn task_dependency_context_in_blocks(
         let Block::Parsed(block) = block else {
             continue;
         };
-        if let Some(mark) = &block.mark {
+        if block.mark.is_some() {
             if crate::list_item_facet(block) == crate::ListItemFacet::Task {
-                let value = mark.attrs.items.iter().find_map(|item| match item {
+                let attrs = crate::block_declarations(block);
+                let value = attrs.items.iter().find_map(|item| match item {
                     AttrItem::Pair { key, value, .. } if key == "depends" => Some(value),
                     _ => None,
                 });
@@ -1244,12 +1243,12 @@ fn blocks_attributes_contain(blocks: &[Block], offset: usize) -> bool {
     blocks.iter().any(|block| match block {
         Block::Verbatim(_) => false,
         Block::Parsed(block) => {
-            block.mark.as_ref().is_some_and(|mark| {
-                mark.attrs
+            (block.mark.is_some()
+                && crate::block_declarations(block)
                     .range
                     .as_ref()
-                    .is_some_and(|range| range.contains(&offset))
-            }) || inlines_attributes_contain(&block.content, offset)
+                    .is_some_and(|range| range.contains(&offset)))
+                || inlines_attributes_contain(&block.content, offset)
                 || blocks_attributes_contain(&block.children, offset)
         }
     })
@@ -1258,19 +1257,15 @@ fn blocks_attributes_contain(blocks: &[Block], offset: usize) -> bool {
 fn inlines_attributes_contain(content: &InlineContent, offset: usize) -> bool {
     content.items.iter().any(|inline| match inline {
         Inline::Group { mark, content, .. } => {
-            mark.as_ref().is_some_and(|mark| {
-                mark.attrs
+            (mark.is_some()
+                && crate::inline_declarations(content)
                     .range
                     .as_ref()
-                    .is_some_and(|range| range.contains(&offset))
-            }) || inlines_attributes_contain(content, offset)
+                    .is_some_and(|range| range.contains(&offset)))
+                || inlines_attributes_contain(content, offset)
         }
-        Inline::Verbatim { mark, .. } => mark.as_ref().is_some_and(|mark| {
-            mark.attrs
-                .range
-                .as_ref()
-                .is_some_and(|range| range.contains(&offset))
-        }),
+        // Raw owners have no declarations.
+        Inline::Verbatim { .. } => false,
         Inline::Text { .. } | Inline::Space { .. } | Inline::SoftBreak { .. } => false,
     })
 }

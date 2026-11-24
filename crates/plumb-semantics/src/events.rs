@@ -1,10 +1,8 @@
 use std::ops::Range;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, TimeZone};
-use plumb_syntax::{
-    AttrItem, AttrValue, Block, Diagnostic, DiagnosticSeverity, Inline, ParsedBlock,
-    SemanticDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Inline, ParsedBlock, SemanticDocument};
+use crate::declarations::{AttrItem, AttrValue};
 use serde::{Deserialize, Serialize};
 
 use crate::tasks::{task_reference_fields, TaskDependency};
@@ -352,7 +350,7 @@ fn collect_blocks(
         if !category.declarations.is_empty() {
             scoped_context.category = category;
         }
-        let Some(mark) = &block.mark else {
+        let Some(_) = &block.mark else {
             for child in crate::body_children(block) {
                 collect_blocks(
                     source,
@@ -365,7 +363,8 @@ fn collect_blocks(
             }
             continue;
         };
-        let scoped_context = scoped_context.with_attributes(&mark.attrs.items);
+        let scoped_context =
+            scoped_context.with_attributes(&crate::block_declarations(block).items);
         let is_event = !table_items.contains(&block.range.start)
             && crate::list_item_facet(block) == crate::ListItemFacet::Event;
 
@@ -411,9 +410,10 @@ fn event_record(
     context: &EventContext,
 ) -> (EventRecord, usize, Option<EventWhenError>) {
     let mark = block.mark.as_ref().expect("event is a marked block");
-    let date = text_field(&mark.attrs.items, "date");
-    let timezone = text_field(&mark.attrs.items, "timezone");
-    let uid = text_field(&mark.attrs.items, "uid");
+    let attrs = crate::block_declarations(block);
+    let date = text_field(&attrs.items, "date");
+    let timezone = text_field(&attrs.items, "timezone");
+    let uid = text_field(&attrs.items, "uid");
     let (when, title, selection_range, argument_count) = event_head(block);
     let resolved = resolve_when(
         when.as_ref(),
@@ -434,7 +434,7 @@ fn event_record(
         ),
         Err(_) => (None, None, None),
     };
-    let id = mark.attrs.items.iter().find_map(|item| match item {
+    let id = attrs.items.iter().find_map(|item| match item {
         AttrItem::Id {
             value, value_range, ..
         } => Some(EventField {

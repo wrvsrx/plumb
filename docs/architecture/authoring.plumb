@@ -2,8 +2,6 @@
 
 `# 1. Boundary
 
- （状态：plumb-authoring crate 迁移进行中；本文描述目标边界。）
-
  plumb-authoring 是 official semantic profile 的写入层。它依赖 plumb-syntax、plumb-edit 与 plumb-semantics，把 standard semantics 中的 declaration、metadata 与结构规则翻译成 plumb-edit 的 marker-opaque intents：子项 rank、匹配条件、owner 筛选、child region 与对齐切分。plumb-edit 负责渲染、缩进、分隔、validity 验证与 TextEdit 生成；plumb-authoring 不拼 subtree text、不手算缩进，也不调用 plumb-format。
 
  workspace、import、CLI 与 LSP 需要语义层面的编辑时调用 plumb-authoring。plumb-semantics 不依赖 plumb-authoring；读取 declaration 使用 plumb-semantics 的 projection，写入使用本层。

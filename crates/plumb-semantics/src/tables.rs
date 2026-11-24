@@ -1,9 +1,6 @@
 use std::ops::Range;
 
-use plumb_syntax::{
-    AttrItem, Attributes, Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent,
-    ParsedBlock, SemanticDocument,
-};
+use plumb_syntax::{Block, Diagnostic, DiagnosticSeverity, Inline, InlineContent, ParsedBlock, SemanticDocument};
 
 use crate::{RelativeSemanticRecord, SemanticDiagnostics, SemanticRecords};
 
@@ -86,7 +83,6 @@ fn shift_inline_content(content: &mut InlineContent, delta: isize) {
                 if let Some(mark) = mark {
                     shift_range(&mut mark.range, delta);
                     shift_range(&mut mark.marker_range, delta);
-                    shift_attributes(&mut mark.attrs, delta);
                 }
                 shift_inline_content(content, delta);
             }
@@ -100,38 +96,8 @@ fn shift_inline_content(content: &mut InlineContent, delta: isize) {
                 if let Some(mark) = mark {
                     shift_range(&mut mark.range, delta);
                     shift_range(&mut mark.marker_range, delta);
-                    shift_attributes(&mut mark.attrs, delta);
                 }
                 shift_range(text_range, delta);
-            }
-        }
-    }
-}
-
-fn shift_attributes(attributes: &mut Attributes, delta: isize) {
-    if let Some(range) = &mut attributes.range {
-        shift_range(range, delta);
-    }
-    for item in &mut attributes.items {
-        match item {
-            AttrItem::Id {
-                value_range, range, ..
-            }
-            | AttrItem::Class {
-                value_range, range, ..
-            } => {
-                shift_range(value_range, delta);
-                shift_range(range, delta);
-            }
-            AttrItem::Pair {
-                value,
-                key_range,
-                range,
-                ..
-            } => {
-                shift_range(&mut value.range, delta);
-                shift_range(key_range, delta);
-                shift_range(range, delta);
             }
         }
     }
@@ -283,11 +249,7 @@ fn marked<'a>(block: &'a Block, marker: &str) -> Option<&'a ParsedBlock> {
 }
 
 fn has_header_facet(block: &ParsedBlock) -> bool {
-    block
-        .mark
-        .as_ref()
-        .is_some_and(|mark| mark.attrs.has_class("header"))
-        || block.children.iter().any(|child| {
+    block.children.iter().any(|child| {
             let Block::Parsed(child) = child else {
                 return false;
             };
