@@ -4,7 +4,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
 
 `# Section 与 heading
 
- 单个 `"#" 是 section 简写，等价于带 direct leaf `"+ section" facet 的 `"-" 或 `"." list item。完整 head 是 heading，全部正文按 ownership 整体缩进：
+ 单个 `"#" 是 section 简写，等价于带 direct leaf `"+ section" facet 的 `"-" 或 `"." 条目。完整 head 是 heading，全部正文按 ownership 整体缩进：
 
  `plumb"
   `# 一级标题
@@ -25,7 +25,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
 
 `# List 与 definition
 
- `"-" 是 bullet item，`"." 是 ordered item。相邻、同层且 marker 相同的 items 聚合为一个 list：
+ 正文中的 `"-"、`"." 与 `"#" 都是条目：`"-" 是 bullet 条目，`"." 是 ordered 条目，`"#" 是 section。条目可以通过 facet 成为 task 或 event；property 下的 `"-" 值项与 table 的行、单元格不是条目。相邻、同层且 marker 相同的非 section 条目聚合为一个 list：
 
  `plumb"
    `- First
@@ -225,7 +225,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
 
 `# Event
 
- bullet 或 ordered list item 添加 direct leaf `"+ event" facet 后成为 event：
+ 条目（`"-"、`"." 或 `"#"）添加 direct leaf `"+ event" facet 后成为 event：
 
  `plumb"
    `- 14:00--15:30 Parser review
@@ -251,7 +251,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
    `- 09:00 恢复 document metadata date
     `+ event
 
- 快速创建 event 时，在 list item head 开头输入 shorthand，再在该行执行 `"Convert to event" CodeAction； title 可以包含 inline markup：
+ 快速创建 event 时，在条目 head 开头输入 shorthand，再在该行执行 `"Convert to event" CodeAction； title 可以包含 inline markup：
 
  `text"
    `- 11 relax: phone
@@ -264,7 +264,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
    `- 18:30-- event 2
    `- 19:00--20:00 event 3
 
- time 使用两位 `"HH"、`"HH:MM" 或 `"HH:MM:SS"；省略分钟/秒时补零，省略 date/timezone 时优先继承 document metadata，缺少时使用执行操作的本地日期/offset。显式 date 使用 `"YYYY-MM-DDT" prefix。 end 可写 time 或显式 date-time，但不能写 offset 或 `"Z"。time-only end 早于 start 时解释为次日； dated end 不 rollover，且所有 interval 的 end 必须严格晚于 start。 转换会在该 list item 上原位追加 `"event" facet，并把规范化 schedule 留在 head 开头；title 中的 parsed/verbatim inline 及其 ordered members 原样保留。它不生成 explicit id 或 UID metadata；只有需要引用 event 时才用通用操作添加 id。event 可用 direct `"uid" scalar/literal property 固定 iCalendar UID；省略时 vdir exporter 从 workspace-relative path、schedule 与 title 确定性派生 UID，因此同一 workspace 在不同 设备上产生相同的 calendar files。重复的有效 UID 会使完整 export 失败；`".ics" filename 直接使用 UID。
+ time 使用两位 `"HH"、`"HH:MM" 或 `"HH:MM:SS"；省略分钟/秒时补零，省略 date/timezone 时优先继承 document metadata，缺少时使用执行操作的本地日期/offset。显式 date 使用 `"YYYY-MM-DDT" prefix。 end 可写 time 或显式 date-time，但不能写 offset 或 `"Z"。time-only end 早于 start 时解释为次日； dated end 不 rollover，且所有 interval 的 end 必须严格晚于 start。 转换会在该条目上原位追加 `"event" facet，并把规范化 schedule 留在 head 开头；title 中的 parsed/verbatim inline 及其 ordered members 原样保留。它不生成 explicit id 或 UID metadata；只有需要引用 event 时才用通用操作添加 id。event 可用 direct `"uid" scalar/literal property 固定 iCalendar UID；省略时 vdir exporter 从 workspace-relative path、schedule 与 title 确定性派生 UID，因此同一 workspace 在不同 设备上产生相同的 calendar files。重复的有效 UID 会使完整 export 失败；`".ics" filename 直接使用 UID。
 
  显式 date 写入 event override；batch shorthand conversion只转换匹配 items。schedule/title 与 properties使用
   SpaceRun boundaries，连续 properties可按 Unicode width对齐。trailing `"--" 从 next sibling推断 end。
@@ -276,7 +276,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
  `# 分类与用时
   event-category 也可放在普通文档根层，作为本文事件的默认分类，也供引用整个文档的 event 继承；不需要为文档添加 task 或 activity。文档没有分类时显示未分类，引用具体条目不继承所属文档分类。旧 category 不再用于事件核算；分类完整性通过 check 与 LSP 共享的 diagnostics.event-category 规则检查，统计 JSON 字段名保持不变。
 
-  用 event-category 记录核算类别。事项可以是 task，也可以是带 explicit id 的普通 list item；事件直接引用它：
+  用 event-category 记录核算类别。事项可以是 task，也可以是带 explicit id 的普通条目；事件直接引用它：
 
   `plumb"
    `- 玩手机
@@ -309,9 +309,9 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
    `@ verify
    `+ task
 
- 文档任务标题取 title，缺省使用文件名；正文是详情，顶层列表任务成为它的子任务。父子关系不自动传播 focused、完成状态或依赖。文档任务不支持 recur；移除 task facet 保留正文、字段、focus 历史和子任务。文件身份使用相对路径，不需要也不支持根层 id。
+ 文档任务标题取 title，缺省使用文件名；正文是详情，顶层条目任务成为它的子任务。父子关系不自动传播 focused、完成状态或依赖。文档任务不支持 recur；移除 task facet 保留正文、字段、focus 历史和子任务。文件身份使用相对路径，不需要也不支持根层 id。
 
- 引用 `"Release Plan.plumb" 指向文档任务，`"Release Plan.plumb#verify" 指向列表任务；目标没有 task facet 时不会退回第一个子任务。单个无 fragment 的值整体作为一个路径。多个引用可逐项书写，路径内的空格不会拆项：
+ 引用 `"Release Plan.plumb" 指向文档任务，`"Release Plan.plumb#verify" 指向条目任务；目标没有 task facet 时不会退回第一个子任务。单个无 fragment 的值整体作为一个路径。多个引用可逐项书写，路径内的空格不会拆项：
 
  `plumb"
   `+ task
@@ -319,7 +319,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
    `+ Release Plan.plumb
    `+ other.plumb#review
 
- bullet 或 ordered list item 添加 direct leaf `"+ task" facet 后成为 task：
+ 条目（`"-"、`"." 或 `"#"）添加 direct leaf `"+ task" facet 后成为 task：table 的行与单元格不是条目。
 
  `plumb"
    `- Implement parser
@@ -338,7 +338,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
     `+ task
     `= depends #local Project A.plumb#build Project B.plumb#test
 
- LSP 在 depends 与 prev 的引用项内补全 workspace tasks：没有 fragment 时可选择文档任务路径，或以 same-file `"#"、cross-file `"path.plumb#" 继续选择列表任务 id；fragment 后只替换 id。根层声明、grouped 项和 direct `"+" sequence 复用相同引用上下文。候选排除自身、已有引用和 non-task anchors。
+ LSP 在 depends 与 prev 的引用项内补全 workspace tasks：没有 fragment 时可选择文档任务路径，或以 same-file `"#"、cross-file `"path.plumb#" 继续选择条目任务 id；fragment 后只替换 id。根层声明、grouped 项和 direct `"+" sequence 复用相同引用上下文。候选排除自身、已有引用和 non-task anchors。
 
  `"focused" 把一个 task 标记为已列入当前工作线，值为一个时间区间或 direct `"-" 子项区间列表；endpoint 是带 explicit offset 的 RFC 3339 timestamp，按 instant 而不是字符串比较：
 
@@ -375,7 +375,7 @@ core 只识别结构；本页介绍官方工具链赋予常用 marker、inline k
 
 `# Tags
 
- 文档与 parsed block 可以用 tags 分类，包括普通列表项、task、event、heading 和 anonymous block。
+ 文档与 parsed block 可以用 tags 分类，包括普通条目、task、event、heading 和 anonymous block。
  标签只属于显式声明的节点，不向下继承，也不变成祖先自身的标签。
 
  `plumb"

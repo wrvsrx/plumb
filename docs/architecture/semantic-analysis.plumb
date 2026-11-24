@@ -311,7 +311,7 @@
    pending恢复的合并规则继续适用。
 
   CodeLens reference-input invalidation 已实现：document title及event的日期、时区、时间、title/details变化
-   本身不影响引用。用时 CodeLens 另消费 workspace duration inputs，具体 contract 见 workspace 的 Incremental derived graph 与 Task/Event/List item duration query。
+   本身不影响引用。用时 CodeLens 另消费 workspace duration inputs，具体 contract 见 workspace 的 Incremental derived graph 与 Task/Event/Item duration query。
    refresh impact 仅决定 client 刷新，不能替代派生图的 dependency tracking；用时查询按变化事实更新贡献，
    同一 revision 的 worker clone 共用完成的派生状态，避免每次请求从空图重建。
    workspace impact独立报告reference inputs是否变化；
@@ -576,11 +576,11 @@
 
  任务 depends、prev 与 event tasks 的每个 reference record 保存 decoded target、完整 source range、optional path range 与 optional id range。component ranges 必须来自 Stringify 的 decoded-to-source boundary mapping，不得以 decoded 字符串长度推算源码位置。green shard projection 同时平移所有 ranges；磁盘 event association facts 保留这些位置，打开文档与磁盘查询结果一致。
 
- TaskRecord 使用 Document/ListItem owner。Document task 的 range 是全文 source ownership，marker_range 指向有效 task facet declaration，selection_range 指向 title value（缺省为 facet name）；range 不是高亮或 mutation 的目标。document id 不使用根层 anchor，也不借用任何 list item id。列表 task 的 depth 在文档任务存在时统一增加一层，source topology 保持不变。
+ TaskRecord 使用 Document/Item owner。Document task 的 range 是全文 source ownership，marker_range 指向有效 task facet declaration，selection_range 指向 title value（缺省为 facet name）；range 不是高亮或 mutation 的目标。document id 不使用根层 anchor，也不借用任何条目 id。条目 task 的 depth 在文档任务存在时统一增加一层，source topology 保持不变。
 
- Document task 在完整 root declarations 上汇总一次；跨 shard 的 properties 与 focus intervals 必须投影到同一 revision 的 absolute ranges。local shard task analysis 只处理 list items，并接受 document task context。root task 及其诊断由 reducer 合并；不得用伪造 syntax owner 运行 list analysis。修改 title、facet、字段或 source geometry 后，fresh/incremental records 与 diagnostics 必须相同。
+ Document task 在完整 root declarations 上汇总一次；跨 shard 的 properties 与 focus intervals 必须投影到同一 revision 的 absolute ranges。local shard task analysis 只处理条目，并接受 document task context。root task 及其诊断由 reducer 合并；不得用伪造 syntax owner 运行 list analysis。修改 title、facet、字段或 source geometry 后，fresh/incremental records 与 diagnostics 必须相同。
 
- Exported semantic delta 的 record address 显式区分 document reducer record 与 shard-local record：document address 的 node_index 为 None，local_record_index 为该 reducer collection 的索引；不能伪造 shard index。文档任务增删或字段变化必须出现在 task delta，即使所有 list records 均被复用。文档与第一条 list task 可以具有相同 source start；start offset 单独不能作为跨 owner 的唯一身份。
+ Exported semantic delta 的 record address 显式区分 document reducer record 与 shard-local record：document address 的 node_index 为 None，local_record_index 为该 reducer collection 的索引；不能伪造 shard index。文档任务增删或字段变化必须出现在 task delta，即使所有 list records 均被复用。文档与第一条 item task 可以具有相同 source start；start offset 单独不能作为跨 owner 的唯一身份。
 
  任务引用补全在 anchor component 内使用解码后的目标路径进行候选查询，并使用 source-backed id range 替换 anchor；不能用 decoded path 长度推算源码 offset。普通 parsed spelling 与 inline Verbatim 必须保持其路径和 envelope。
 
@@ -639,7 +639,7 @@
 
  section recognition 只读有效 owner marker、direct facet declarations 与结构 children。section depth 不读 siblings 或 preceding headings；local semantic shard 保存完整 section 子树及 owner range。root reducer 只按 source order 拼接并平移含 heading 的 shard outputs，不推断跨 shard section ends。普通容器只转发 section children。table structural rows/cells 不获得 section role。失效/恢复只替换 changed shard facts， 删除会撤回对应 section。相同 value inputs 停止 semantic 传播；geometry-only 更新重新绑定 ranges。 cold bootstrap 可枚举全部 shards；warm reads 复用发布的 outline，local update 的 section 工作只与 changed shard 与实际输出的 heading 数量有关，不额外扫描不含 heading 的 unrelated shards。 folding、document symbols、anchor kind、export 共享该 ownership；recovered folding 仅投影健康有效区域。 completion 在 list prefix 提供 Section 模板，插入单个 # 的 section head，正文另起缩进行。 验证覆盖 nested/ordinary container、同级边界、facet 增删、geometry、invalid/recovery、旧 snapshot、 fresh/incremental parity 与 unrelated data growth 的 deterministic work counts。
 
- `"#" 与 list item 的 direct section facet 使用同一 structural section predicate；`"|" table 消费 row/cell。marker 与 direct facet 的变化是 document-local value dependency；沿用相同 section topology、table record、anchor/category/task/event 的增量 invalidation 与 work bounds。
+ `"#" 与条目的 direct section facet 使用同一 structural section predicate；`"|" table 消费 row/cell。marker 与 direct facet 的变化是 document-local value dependency；沿用相同 section topology、table record、anchor/category/task/event 的增量 invalidation 与 work bounds。
 
 `# Tags: local facts and indexed queries
 
@@ -682,7 +682,7 @@
 
 `# CEL owner tags
 
- note、task、event 和 Web graph CEL 共同提供 tags，类型为 string list，仅包含当前节点直接声明的有效标签，按首次声明顺序去重。文档是普通 owner：note/graph 和 document task 使用根节点标签，list task/event 使用自身 block 标签；不继承 ancestor/document 标签，不引入 document_tags。没有标签、标签集合无效或 unresolved graph node 的 tags 为 []；现有标签 diagnostics 保留。contains 与 in 按大小写敏感的完整标签匹配，不展开层级前缀。
+ note、task、event 和 Web graph CEL 共同提供 tags，类型为 string list，仅包含当前节点直接声明的有效标签，按首次声明顺序去重。文档是普通 owner：note/graph 和 document task 使用根节点标签，item task/event 使用自身 block 标签；不继承 ancestor/document 标签，不引入 document_tags。没有标签、标签集合无效或 unresolved graph node 的 tags 为 []；现有标签 diagnostics 保留。contains 与 in 按大小写敏感的完整标签匹配，不展开层级前缀。
 
  例如 tags.contains('project/xxx') 与 'project/xxx' in tags 等价；tags.exists(t, t.startsWith('project/')) 显式选择前缀。任意 CEL 类型错误和未知变量仍按现有 filter error contract 报告；不改变 preset AND/OR、task ancestor retention 或 fuzzy query 行为。
 

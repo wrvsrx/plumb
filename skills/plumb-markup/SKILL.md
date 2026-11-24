@@ -110,7 +110,7 @@ Inline `$"x^2" math.
  fn main() {}
 ```
 
-Use `-` and `.` for list items. Direct leaf `+ section` turns an item
+Use `-` and `.` for items (`#` is a section item). Direct leaf `+ section` turns an item
 into a heading with an indented body; `+ task` and `+ event` add orthogonal facets.
 A single `#` is the preferred section shorthand; `##` and other multi-hash
 markers remain generic owners. Section ancestors determine level.

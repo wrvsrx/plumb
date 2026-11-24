@@ -4,7 +4,7 @@ Core keeps marker spellings generic. This file defines the official profile.
 
 ## Headings and Anchors
 
-A single `#` is section shorthand, equivalent to a `-` or `.` list item
+A single `#` is section shorthand, equivalent to a `-` or `.` item
 with a direct leaf `+ section` facet.
 Its complete head is the heading; its indented non-declaration children are the body.
 Level is one plus the number of section ancestors, with no six-level limit.
@@ -28,8 +28,10 @@ Pandoc import rejects heading levels that cannot be expressed by section ancestr
 
 ## Lists and Definitions
 
-`-` and `.` are bullet and ordered list items. Adjacent siblings of the same
-marker form one list; nested items form nested lists.
+An item is a `-`, `.`, or `#` owner in body position: not a property value
+item and not a table row or cell. `-` and `.` are bullet and ordered items.
+Adjacent non-section items with the same marker form one list, whose members
+are list items; nested items form nested lists.
 
 ```plumb
 `- First
@@ -72,9 +74,9 @@ facets are opaque and do not render as body content.
 A leaf property uses its first positional element as key and all remaining head elements as
 value. Group a key containing spaces. With children, the complete head is the
 key and children form a null, scalar, `+` sequence, nested `=` map, or one
-verbatim value. Metadata `+` is non-rendered sequence data; `-` remains a
-rendered list item. Root `tags` is an explicit exception: it uses direct leaf
-`-` items, never `+` sequence members.
+verbatim value. Metadata `+` is non-rendered sequence data; `-` value items
+remain a rendered list. Root `tags` is an explicit exception: it uses direct leaf
+`-` value items, never `+` sequence members.
 
 Under an ordinary marked block or inline group, direct `@`, `+`, and `=` owners
 project as id, facet, and property declarations. They stay source ordered and
@@ -189,7 +191,7 @@ elements inside a style need no anonymous group.
 
 A root `+ task` facet makes the document itself a task. Its title is document
 metadata `title` (fallback: filename), and its body is the details. Top-level
-list tasks become children without inheriting closure, focus, or dependencies.
+item tasks become children without inheriting closure, focus, or dependencies.
 Document tasks have path identity, no root anchor, and do not support `recur`.
 Removing the facet preserves properties, focus history, body, and children.
 
@@ -204,11 +206,11 @@ Release details.
 ```
 
 A path without a fragment refers only to a document task; `path.plumb#id`
-refers to a list task. Paths are relative to the referring file. For multiple
+refers to an item task. Paths are relative to the referring file. For multiple
 references use separate groups or direct `+` sequence items, preserving spaces
 inside each path. `prev` accepts one scalar reference.
 
-A list item becomes a task through direct leaf `+ task`:
+An item (including a `#` section) becomes a task through direct leaf `+ task`:
 
 ```plumb
 `- Implement parser
@@ -230,7 +232,7 @@ completion. Task/Event completion starts from list-marker context.
 
 ## Events
 
-A list item becomes an event through direct leaf `+ event`. The first head
+An item becomes an event through direct leaf `+ event`. The first head
 positional element is schedule and all remaining head elements form title, so ordinary multiword
 titles need no group.
 
@@ -250,8 +252,8 @@ from duration accounting and timeline checks without making reports incomplete.
 Supplying a valid end clears the warning and includes the event in those queries.
 Task and event facets conflict on one item.
 
-Events can inherit `event-category` values from directly linked list items or whole plumb
-documents (including ordinary documents). Reusable activities are ordinary anchored list items, without an `activity`
+Events can inherit `event-category` values from directly linked items or whole plumb
+documents (including ordinary documents). Reusable activities are ordinary anchored items, without an `activity`
 property or facet. Explicit `tasks` takes precedence over title links; details and
 nested inline links do not participate in accounting. Distinct targets split time
 equally before event-category aggregation. Duplicate references count once. Missing
@@ -372,11 +374,11 @@ The accounting declaration is `event-category`; a generic `category` property do
 participate. Whole-document links inherit root event-category; item links do not
 fall back to their document. Ordinary documents do not become tasks. Summary report JSON fields are unchanged.
 
-Editor event-category value completion reuses all valid category sets declared by workspace documents and list items, including items without ids. Both scalar values and direct category-list items support prefix completion; multiword values remain a single category.
+Editor event-category value completion reuses all valid category sets declared by workspace documents and items, including items without ids. Both scalar values and direct category value items support prefix completion; multiword values remain a single category.
 
 ## Owner Tags
 
-Document roots and parsed blocks, including list items, headings, tasks, events,
+Document roots and parsed blocks, including items, headings, tasks, events,
 and anonymous blocks, can declare `tags`. Each inline positional element is one label; group multiword values.
 Alternatively, direct leaf `-` children each contribute their complete plain content. Labels are case-sensitive, trimmed,
 and deduplicated in first-occurrence order. Empty/rich values, malformed

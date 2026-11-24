@@ -8,6 +8,17 @@
  profile 是 statically composed、protocol-neutral pipeline，不是 dynamic plugin registry。authoritative analysis 消费 syntax-valid document 或 core syntax 定义的有效区域；
   未经验证的 recovered nodes 只可用于明确允许的局部 assist。
 
+ `# 1.1 Terminology
+
+  本文统一使用以下术语；它们按 owner 所处位置定义，不只看 marker spelling。
+
+  `- 条目（item）：位于正文位置的 `"-"、`"." 或 `"#" owner。正文位置指 document 根层或 owner 的 body children（见第 2 节），且不是 table 结构部件。条目可通过 direct facet 成为 section、task 或 event。
+  `- 列表（list）：相邻、同 marker、非 section 的 `"-" 或 `"." 条目组成的分组（第 4 节），导出为 BulletList 或 OrderedList。
+  `- 列表成员（list item）：属于某个列表的条目。section 不进入列表，因此不是列表成员；本文只在讨论列表分组与导出时使用该词。
+  `- 值项（value item）：property 的 direct `"-" 列表值或 `"+" 序列值中的一项。值项由 declaration 消费，不是条目。
+  `- 行与单元格（row、cell）：`"|" table 的结构部件（第 12 节）。它们不是条目；cell body 中的 owner 按正文位置照常判断。
+  `- 普通 owner（generic owner）：其他任意 marker 的 owner，包括拼写为 `"item" 的 marker。
+
 `# 2. Direct declarations
 
  block/inline owner 使用同一 relation projection：direct leaf-shaped `"@"、`"+"、`"=" owner 分别产生 id、
@@ -35,7 +46,7 @@
 
   工具写入 declarations 时遵循 authoring order。非 document owner 为 head 之后 id、facet、property：id 最贴近 head，其次 facet，最后 property（leaf 或带 children 的 `"="）。document 根层没有 id，head 本身通常作为 title property，因此为 properties 在前、facets 在后。parser、semantic analysis 与 formatter 接受任意顺序，不产生诊断，也不重排。
 
-  编辑只保证新写入的 declaration 落在正确位置，不移动已有 declaration。新增 declaration 插入在 owner 首个 rank 更靠后的已有 declaration 之前；没有这样的 declaration 时插在最后一个 declaration 之后；owner 没有 declaration 时插在 head 之后（document 根层为当前 metadata 区域起点）。已有 declaration 原位替换，删除只移除目标。已有乱序时仍按上述规则插入，不纠正既有顺序。例如对已有 id 的 list item 执行 Convert list item to task：
+  编辑只保证新写入的 declaration 落在正确位置，不移动已有 declaration。新增 declaration 插入在 owner 首个 rank 更靠后的已有 declaration 之前；没有这样的 declaration 时插在最后一个 declaration 之后；owner 没有 declaration 时插在 head 之后（document 根层为当前 metadata 区域起点）。已有 declaration 原位替换，删除只移除目标。已有乱序时仍按上述规则插入，不纠正既有顺序。例如对已有 id 的条目执行 Convert item to task：
 
   `plumb"
    `- Item
@@ -65,7 +76,7 @@
 
 `# 4. Lists and definitions
 
- `"-" 与 `"." 是 bullet/ordered item。相邻非 section 的同 marker siblings 形成 list；marker 切换或 intervening body block 结束 group。nested item 形成 nested list。ordered list 固定从 1 开始；`"item" generic。
+ `"-" 与 `"." 条目分别称为 bullet 条目与 ordered 条目。相邻非 section 的同 marker 条目形成列表，其中每个条目是列表成员；marker 切换或 intervening body block 结束 group。nested 条目形成 nested list。ordered list 固定从 1 开始；拼写为 `"item" 的 marker 是普通 owner。
 
  `":" 是 definition entry。没有 non-declaration children 时，first positional element是 term，remaining head
   elements共同形成 inline body；multi-element term使用 anonymous group。存在 body children 时，完整 trimmed head 是 term，children
@@ -123,7 +134,7 @@
 
  `# 5.1 Tags
 
-  文档根层与任意 parsed block（包括 anonymous block、heading、普通/task/event list item）可声明 tags。
+  文档根层与任意 parsed block（包括 anonymous block、heading、普通/task/event 条目）可声明 tags。
   只消费 owner 的 direct block property；inline owner、declaration value 内部与 verbatim payload 不产生标签 owner。
   标签为大小写敏感的 plain string，不做 Unicode normalization；允许内部空格，去除首尾 whitespace。
   leaf property 的 key 后每个顶层 positional element 是一个标签，空格分隔标签；含空格标签使用 anonymous group 或 unmarked inline verbatim。也可使用 direct leaf - list，每项完整 plain content 是一个标签，项内空格不分词。
@@ -161,7 +172,7 @@
 
   文档根层 direct leaf `"+" declaration 接受与普通 owner 相同的 facet name 形态；未知 facet 保留为 opaque 声明，不进入 body。空值、rich name 或带 children 的 facet 发布 semantic diagnostic。根层 `"@" 仍不支持，文档身份始终来自 normalized path。
 
-  根层 `"+ task" 使文档成为唯一 Document task；重复声明不能产生重复任务。任务标题取 document title，缺省沿用 workspace 文档显示名称。根层 properties 提供现有 task 字段，body 提供详情。原有顶层 list tasks 成为文档任务的 children，深层关系保持不变。父子关系不隐含 dependency，也不传播 closure 或 focused。首版文档任务不支持 recur；该字段产生 diagnostic，相关编辑不可用。本文不启用文档 event 或任意 block task。
+  根层 `"+ task" 使文档成为唯一 Document task；重复声明不能产生重复任务。任务标题取 document title，缺省沿用 workspace 文档显示名称。根层 properties 提供现有 task 字段，body 提供详情。原有顶层 item tasks 成为文档任务的 children，深层关系保持不变。父子关系不隐含 dependency，也不传播 closure 或 focused。首版文档任务不支持 recur；该字段产生 diagnostic，相关编辑不可用。本文不启用文档 event 或任意 block task。
    文档 task 的 authoring 顺序遵循 2.1 的 document 根层规则：根层 properties 在前、`"+ task" 在后；后续 `"focused"、`"done" 等 code action 写入的 property 插入在当前区域首个 facet 之前，新增 facet 追加在区域末尾；插入仅作用于当前 metadata 区域，不重排既有声明或合并区域。
 
   文档任务引用使用 source-document-relative path；带 fragment 的引用仍定位指定 anchor task，无 fragment 的引用只定位 document task。目标无 task facet 时报告 not-task，不回退到第一个子任务。depends、prev 与 event tasks 使用同一 target resolver。引用集合必须支持 grouped 单项以及结构化逐项表示，含空格或内部 .plumb 字串不能被启发式拆开；现有无歧义 anchor 引用保持兼容。
@@ -174,11 +185,11 @@
 
   引用路径内部的重复 ASCII spaces 原样保留；SoftBreak 按标准 Stringify 投影为空格。分项只消费项之间的分隔，不规范化文件名本身。
 
-  focus history、状态推导、priority 和 dependency 规则复用 list task 行为。移除 task facet 只取消任务身份，保留 properties、body 和 children；已有引用随后成为 not-task。导出仍是普通文档 title/body，不额外生成包裹全文的 list task。
+  focus history、状态推导、priority 和 dependency 规则复用 item task 行为。移除 task facet 只取消任务身份，保留 properties、body 和 children；已有引用随后成为 not-task。导出仍是普通文档 title/body，不额外生成包裹全文的 item task。
 
   带 children 的 focused 声明以完整 head 为 key；focused other 是独立 opaque key，不产生 focus interval 或 task focus diagnostic。
 
-  文档 task 的根层 focused property 由 task profile 校验；其历史列表使用与 list task 相同的 direct leaf `"-" 子项，并在 metadata 中投影为 List，不产生 metadata.unsupported-value。非法历史形态由 task focus diagnostic 报告。此例外只适用于有有效 task facet 的文档根层 focused，不扩展普通 metadata 或嵌套 map 的 sequence 语法；facet 可出现在历史字段之后。
+  文档 task 的根层 focused property 由 task profile 校验；其历史列表使用与 item task 相同的 direct leaf `"-" 子项，并在 metadata 中投影为 List，不产生 metadata.unsupported-value。非法历史形态由 task focus diagnostic 报告。此例外只适用于有有效 task facet 的文档根层 focused，不扩展普通 metadata 或嵌套 map 的 sequence 语法；facet 可出现在历史字段之后。
 
   文档 task 的 created、due、wait、done、canceled、recur、priority 与 prev 必须使用带非空 scalar value 的 leaf property。空声明或带 children 的声明发布 task.invalid-field-shape，不能因 leaf attribute projection 跳过该字段而静默忽略；multiword property key 与这些 key 不同，不作为任务字段消费。
 
@@ -286,7 +297,7 @@
 
 `# 10. Tasks
 
- `"-"/`"." list item 通过 direct leaf `"+ task" facet 成为 task；`"task" marker 仍 generic：
+ 条目（包括 `"#" section）通过 direct leaf `"+ task" facet 成为 task；table 的行与单元格不是条目，`"task" marker 仍 generic：
 
  `plumb"
   `- Implement parser
@@ -354,7 +365,7 @@
 
 `# 11. Events
 
- list item 通过 direct `"+ event" facet 成为 event，与 task facet mutually exclusive：
+ 条目通过 direct `"+ event" facet 成为 event，与 task facet mutually exclusive：
 
  `plumb"
   `- 14:00--15:00 Parser review
@@ -376,11 +387,11 @@
  `# 11.1 Agenda accounting
   分类声明字段为 event-category；旧 category 仍是普通属性，不再参与事件核算。普通文档也可在根层声明 event-category，作为直接引用整个文档的 event 的默认分类，不要求 task 或 activity facet；普通文档不会进入 task 用时统计。引用具体条目只读取条目本身的分类，不回退到文档。summary 的 --group-by category 及 JSON category/values 字段保持不变。
 
-  `"event-category" 与 tags 使用相同分词：首个元素是 key，其后每个顶层 positional element 是一个分类。例如 `"{{phd misc} daily}" 表示 phd misc 与 daily 两项；含空格值使用 anonymous grouping 或 unmarked inline verbatim。多行形式使用 head 仅含 event-category 的 property 下直接 leaf `"-" list items，每项完整内容是一个分类，项内空格不分词。 分类按首次出现顺序去重。不允许 marked rich inline、重复 property、空值、非 list children 或嵌套 children。 文档根层与任意 parsed block（包括 list item、heading、anonymous owner）可以声明事件默认分类。不从标题前缀、tags 或任意链接递归推导。 普通 list item 加 explicit id 即可表示可重复事项；不增加 activity property 或 facet。
+  `"event-category" 与 tags 使用相同分词：首个元素是 key，其后每个顶层 positional element 是一个分类。例如 `"{{phd misc} daily}" 表示 phd misc 与 daily 两项；含空格值使用 anonymous grouping 或 unmarked inline verbatim。多行形式使用 head 仅含 event-category 的 property 下直接 leaf `"-" 值项，每项完整内容是一个分类，项内空格不分词。 分类按首次出现顺序去重。不允许 marked rich inline、重复 property、空值、非 list children 或嵌套 children。 文档根层与任意 parsed block（包括条目、heading、anonymous owner）可以声明事件默认分类。不从标题前缀、tags 或任意链接递归推导。 普通条目加 explicit id 即可表示可重复事项；不增加 activity property 或 facet。
 
   event 显式 tasks 声明优先定义核算事项集合，保持现有 task target 校验；即使为空或非法也不回退。
    否则只从 event title 中的直接 Link members 收集事项引用，details 中的链接、embedded resources 与嵌套 inline 的链接不参与核算。
-   目标必须是 list item anchor 或 plumb 文档；普通文档读取根层 event-category，引用普通条目或文档不会创建 task。list item 的 effective event-category 按 owner 作用域继承：自身显式声明优先，否则继承最近结构祖先（包括父 list item），再回退到文档根层；因此引用具体条目读取其 effective category。分类列表整体覆盖而不合并，显式空值、重复或非法声明阻止继续回退。
+   目标必须是条目 anchor 或 plumb 文档；普通文档读取根层 event-category，引用普通条目或文档不会创建 task。条目的 effective event-category 按 owner 作用域继承：自身显式声明优先，否则继承最近结构祖先（包括父条目），再回退到文档根层；因此引用具体条目读取其 effective category。分类列表整体覆盖而不合并，显式空值、重复或非法声明阻止继续回退。
    同一 normalized target 去重后均分 event duration；重复引用不能增加份额。
    无法解析、歧义或非法目标保留诊断并排除整个事件，不使其它有效事件的累计 incomplete，不能删除失败目标再重新均分。
 

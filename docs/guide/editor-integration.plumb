@@ -150,7 +150,7 @@
      vim.lsp.buf.format({ name = 'plumb' })
    end)
 
- 在 list item 的直接 property 或 document 根层 metadata 中输入 `"`= " 或 `"`= event-c"，属性名补全会提供 `"event-category"，并把光标留在待填值处。普通列表项、task/event 列表项和普通文档都支持；同一 owner 已有该声明时不重复建议，文档根层判重不受正文分隔影响。
+ 在条目的直接 property 或 document 根层 metadata 中输入 `"`= " 或 `"`= event-c"，属性名补全会提供 `"event-category"，并把光标留在待填值处。普通条目、task/event 条目和普通文档都支持；同一 owner 已有该声明时不重复建议，文档根层判重不受正文分隔影响。
 
  construct completion 按 marker prefix 与 syntax owner 触发：bare introducer 不提供候选；line-start `"-" 提供
   Task/Event/Link，ordinary inline `"-"/`"->" 只提供 canonical parsed Link。`"->{" 保持 parsed Link template；
@@ -162,7 +162,7 @@
  直接输入文字替换 Link snippet 的选中占位符后，路径补全可按文件名或当前文档标题匹配，包括中文。路径候选不等待当前或无关文档的后台分析；锚点候选等待目标文档就绪后返回，无需再次输入或手动重试。等待期间继续编辑会取消旧请求，避免使用过期的替换范围。
 
  snippets 使用 current braces/space syntax：Link `"`->{{label} target}"，properties `"`= key value"。Task/Event
-  skeleton 生成 list item 与 direct facet children，child relative indentation 一格；client insertTextMode 只改变
+  skeleton 生成条目与 direct facet children，child relative indentation 一格；client insertTextMode 只改变
   base indentation projection。CodeAction 包括 SpaceRun alignment、metadata、explicit id、event shorthand、task
   conversion/status。Align arguments只处理 same-marker/same-positional-element-count childless runs，以 Unicode width扩大 direct
   SpaceRun，不写 pipe。whole/range formatting 使用同一 formatter与 changed-line edits。
@@ -233,7 +233,7 @@
   不合并子任务的用时。事件行显示自身完整时长，例如 `"duration 45m"。开放事件显示 `"ongoing"，不计入累计；
   时间点事件不显示时长。任务 focused history 不参与用时计算。重复事项引用去重后均分，跨日不裁剪，重叠事件照常累加。
 
- 有显式 id 的普通列表项收到有限事件的核算份额时，也显示 `"total" 并可查看贡献事件，不需要 task 或 activity facet。
+ 有显式 id 的普通条目收到有限事件的核算份额时，也显示 `"total" 并可查看贡献事件，不需要 task 或 activity facet。
   无关联份额的普通条目不显示，父项不累加子项；普通正文链接不参与核算。
 
  点击任务用时可通过下述 picker 查看贡献事件；点击事件用时定位该事件。任务无有效有限事件份额时显示 `"total 0s"。
@@ -275,20 +275,20 @@
 
 `# 文档任务操作
 
- 在空文档或根层 metadata/facet 声明处，尚非文档任务时，LSP code action 提供 Convert document to task；列表项转换命名为 Convert list item to task。Insert document metadata 与文档转换同时可用时，metadata 在服务端返回顺序中先于文档转换，客户端可能自行排序。已有文档任务还可使用 Complete task、Cancel task、Focus task 和 Unfocus task。子任务内部的操作只作用于对应列表任务。Neovim 使用原生 code action 入口即可，无需另写编辑命令。
+ 在空文档或根层 metadata/facet 声明处，尚非文档任务时，LSP code action 提供 Convert document to task；条目转换命名为 Convert item to task。Insert document metadata 与文档转换同时可用时，metadata 在服务端返回顺序中先于文档转换，客户端可能自行排序。已有文档任务还可使用 Complete task、Cancel task、Focus task 和 Unfocus task。子任务内部的操作只作用于对应条目任务。Neovim 使用原生 code action 入口即可，无需另写编辑命令。
 
  文档任务完成或取消时，仅对 title 或 task facet 的选择范围提供状态高亮，不覆盖正文或子任务；文档任务不生成整文件的列表折叠标签，现有结构折叠继续使用原有边界。
 
  文档任务的新增声明按光标所在 metadata 区域插入：连续 properties 及其后 facets 构成一区域，空行不拆组。新增属性放在本组 properties 末尾、facets 前，新增 facet 放在 facets 末尾。已有字段原位更新，其他区域不重排；metadata 空白行不提供区域操作。CLI/Web 默认使用文件开头的第一区域，没有头部 metadata 时在文件开头创建。
 
- 列表项、section 等非文档 owner 上的编辑操作（例如 Convert list item to task、event 转换、添加 explicit id、补充 created 或关闭任务）按 head 之后 id、facet、property 的顺序写入新声明：新声明插在第一个应排在它之后的已有声明之前，已有声明不移动，原有的非常规顺序也保持不变。
+ 条目（包括 section）等非文档 owner 上的编辑操作（例如 Convert item to task、event 转换、添加 explicit id、补充 created 或关闭任务）按 head 之后 id、facet、property 的顺序写入新声明：新声明插在第一个应排在它之后的已有声明之前，已有声明不移动，原有的非常规顺序也保持不变。
 
- 在 event-category 的标量值或分类列表项中触发补全，可选择工作区所有文档、列表项已声明的有效分类。候选按输入前缀筛选、去重排序；多词分类保留为一个完整值，特殊字符自动转义。
+ 在 event-category 的标量值或分类值项中触发补全，可选择工作区所有文档、条目已声明的有效分类。候选按输入前缀筛选、去重排序；多词分类保留为一个完整值，特殊字符自动转义。
 
 `# Tags 补全
 
  在 document 或 parsed block 的 direct property key 输入 tags 前缀可补全属性名；同 owner 已有 tags 时不重复建议。
- 在 plain scalar 标签值或 tags 下直接 - list item 输入前缀，可补全 workspace 中已声明的标签，
+ 在 plain scalar 标签值或 tags 下直接 - 值项输入前缀，可补全 workspace 中已声明的标签，
  按大小写敏感的 literal prefix 匹配。候选来自当前语义快照，未保存修改覆盖磁盘；特殊字符由编辑层转义。
  每次最多返回 100 项，候选更多或索引仍在更新时 response 标为 incomplete，可继续输入以缩小候选。
  单行补全只替换当前元素，保留其他标签；分组值支持普通文本前缀补全，raw label 直接编辑其内容；标签的基础写法与作用域见 `->{语义指南 semantics.plumb}。

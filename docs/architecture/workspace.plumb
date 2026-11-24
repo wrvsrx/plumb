@@ -32,16 +32,16 @@
   不能为检查 completeness 再扫描所有事件。测试必须记录核算次数、变化文档读取数与贡献更新数，
   同时验证冷重建一致性、负依赖恢复、overlay、删除、失败重试及新旧快照隔离。
 
-`# Task/Event/List item duration query
+`# Task/Event/Item duration query
 
- 共享 document_durations query 返回当前文档每个任务、有关联份额的普通列表项及非 point event 的 byte 位置、typed 用时状态和贡献事件位置。
+ 共享 document_durations query 返回当前文档每个任务、有关联份额的普通条目及非 point event 的 byte 位置、typed 用时状态和贡献事件位置。
   任务累计整个已索引 workspace 的所有有效有限事件份额，不限制日期，不递归合并子任务，不使用 focused history；
-  文档任务按 path、列表任务按 explicit id 匹配，没有 id 的列表任务没有可引用份额。复用 agenda 的去重、均分、
+  文档任务按 path、条目任务按 explicit id 匹配，没有 id 的条目任务没有可引用份额。复用 agenda 的去重、均分、
   分类再分摊及无效引用排除整个事件的规则；跨日不裁剪，重叠不扣减。一次 query 批量计算全部任务，不能逐任务扫描 workspace。
   例如一小时事件引用 A、A、B 与普通事项 C，A 与 B 各累计 20 分钟；事件自身仍显示一小时。
   open overlay 遮盖 persistent generation，invalid current 不回退 last-valid；无需 materialize 关闭文档 syntax。
 
- 普通列表项具有 explicit id 且收到至少一个有效有限事件的核算份额时，也在 owner 起点显示 total。
+ 普通条目具有 explicit id 且收到至少一个有效有限事件的核算份额时，也在 owner 起点显示 total。
   复用同一批量核算、贡献位置与 incomplete 规则，不递归累计子项；无 id、无有限事件份额、
   仅有普通正文引用或仅有关联开放/point event 的普通条目不显示。task/event owner 不重复追加普通条目 lens，
   非列表 anchor 与整篇普通文档不在本 query 的装饰范围内。此展示不赋予 task 身份，Web task 列表不增加普通条目。
@@ -51,7 +51,7 @@
   不标为 incomplete；错误由对应 source diagnostics 报告，有效事件自身的时长仍可显示。pending analysis 返回 partial query completeness；
   store failure 是错误，不伪装成零。initial index completeness 继续由索引生命周期边界保障。
 
- LSP 保留已有引用 lenses，追加 total / duration / ongoing lenses，位于 task/event/list item owner 起点，文档任务位于文件起点。
+ LSP 保留已有引用 lenses，追加 total / duration / ongoing lenses，位于 task/event/条目 owner 起点，文档任务位于文件起点。
   数值以 h/m/s 显示，最终显示才四舍五入到秒，非零小于一秒显示 <1s；小时不按天取模。
   沿用 plumb.showReferences command：任务 locations 是去重有效贡献事件，事件 locations 是自身。
   错误事件不会作为累计 lens 的跳转来源。不新增 server-side command。
@@ -62,7 +62,7 @@
  Web task duration：workspace 的 task_durations_for 只返回所请求任务身份的累计秒数与完整性；
   task_duration_totals 仅供显式全结果投影，不进入交互页面路径。两者
   和 document_durations 共用增量派生索引；不要求目标任务文档驻留或重解析。零份额可由完整结果中的缺省身份推导，
-  无 id 的列表任务显示零。公开批量总量不携带无界事件或贡献位置列表，Web 不自行求和或重新实现关联规则。
+  无 id 的条目任务显示零。公开批量总量不携带无界事件或贡献位置列表，Web 不自行求和或重新实现关联规则。
 
 `# CLI disk snapshot contract
 
@@ -123,7 +123,7 @@
  同一 agenda summary 或 event-category check round 内按 normalized target identity 复用引用解析结果、每个文档的 task identities 与根分类。缓存仅属于一次 immutable workspace 查询，不能跨请求沿用；下一次查询必须反映磁盘更新、unsaved overlay 与关闭恢复。普通事项是否允许参与取决于当前 event 的 tasks override，诊断 source range 与引用 spelling 也逐 occurrence 保留，不能把第一条 event 的许可或错误位置缓存为目标属性。
 
  核算的 task membership 只读取目标文档的 document-owner 标志与 explicit ids，不解码任务正文、状态历史或其它
-  完整 TaskRecord 字段。文档任务解析只按 document owner 查询唯一 record，不加载同文档的所有列表任务。
+  完整 TaskRecord 字段。文档任务解析只按 document owner 查询唯一 record，不加载同文档的所有条目任务。
   resident current-valid view、pending/invalid overlay 与 closed disk 的遮蔽规则保持一致；测试以未使用 task BLOB
   损坏和 memory/disk/overlay parity 验证窄查询边界。
 
@@ -134,7 +134,7 @@
   扫描整篇文档的 anchors。精确查询的计划必须同时约束 path 与 id，而非仅保证使用某个索引。
   按 task source keys hydrate 时使用 path/start 索引限定实际候选，不在 SQL 中按 document-owner 排序而诱导整篇
   扫描。返回的有界 records 在 Rust 中按 path、owner range start 排序；相同 range start 时 document task 在前，
-  包括 document facet 写在首个列表任务之后的情况。
+  包括 document facet 写在首个条目任务之后的情况。
 
  Event policy 的跨轮增量状态与上述 AccountingContext 分离：每轮从当前 snapshot 重新确认 typed inputs 与目标 facts，仅当分类依赖相等时复用成功结论；非法输入重新生成 issues。Timeline 保留边界拓扑并更新变化区域。两条规则每轮重绑定 source locations，均不持久化最终诊断，也不跨 revision 复用未验证的目标解析。无 filter 的全量 policy 输入直接读取 typed event records，避免先构造通用 search results 再重新读取事件。详见 semantic-analysis 的 Incremental event policy checks。
 
@@ -165,9 +165,9 @@
 
 `# Document task query identity
 
- 引用身份使用 normalized path 与 optional anchor：无 anchor 只代表 Document task，不能代表未命名的 ListItem task。数据库 relation 的 target_id 可为 NULL；匹配此目标必须同时检查 tasks.document_task，不能以两个 NULL id 的相等性代替 owner 校验。依赖图、反向查询与 event 关联使用同一身份规则。
+ 引用身份使用 normalized path 与 optional anchor：无 anchor 只代表 Document task，不能代表未命名的 Item task。数据库 relation 的 target_id 可为 NULL；匹配此目标必须同时检查 tasks.document_task，不能以两个 NULL id 的相等性代替 owner 校验。依赖图、反向查询与 event 关联使用同一身份规则。
 
- TaskRecord 的 source ownership range 与查询 key 分开：同一 revision 内，list task key 使用 list marker 的实际 start，document task key 使用首个有效 task facet declaration 的实际 start。两者均为真实 syntax location，不使用空 id 或 sentinel offset；跨 revision 不保证 offset identity。文档任务的对外身份仍是文件路径，adapter 不把该内部 key 当 document id。
+ TaskRecord 的 source ownership range 与查询 key 分开：同一 revision 内，item task key 使用 item marker 的实际 start，document task key 使用首个有效 task facet declaration 的实际 start。两者均为真实 syntax location，不使用空 id 或 sentinel offset；跨 revision 不保证 offset identity。文档任务的对外身份仍是文件路径，adapter 不把该内部 key 当 document id。
 
  持久化 task facts 保存 document owner 标志，完整 records 保存 typed owner。parent key、dependency source、分页 cursor、hydrate lookup 与 open overlay 使用相同 key。显示 source order 将文档任务置于其所有 children 前，即使根层 facet 写在正文之后；没有 title 的文档任务沿用已有 filename fallback。memory、disk、open overlay 的任务集合、数量和排序必须一致。
 

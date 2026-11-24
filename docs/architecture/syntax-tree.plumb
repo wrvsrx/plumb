@@ -188,7 +188,7 @@
 
  已重新解析但精确相等的 source-ordered prefix/suffix shards 恢复原 identity；不匹配 replacement 内部的重复 spelling。GreenParse 的 change set 携带 old/new replacement range、signed offset delta、removed/added shard identities 与 reused identities 的 old/new range projection。失效原因区分 owner replacement、扩大结构边界、whole-document fallback 与无变化。无变化不产生新 identity。已知 SourceChange 必须验证 UTF-8 boundaries 和 unchanged prefix/suffix；错误 hint 回退到比较真实 bytes，不信任 adapter 提供的结构边界。
 
- Semantic consumer 以 shard identity 加 shard-relative owner location 与 record kind 作为该 immutable owner 的身份；同一 shard 内的 event、list item、anchor 和 link 不因前方其它 shard 插入而改变身份。changed shard 内无法证明 correspondence 的 owners 保守重建。纯 offset change 不重新提取 typed semantic facts。语法不合法的 current revision 发布有效区域 semantic changes，排除错误 owner/subtree 后立即撤回旧贡献，恢复后按同一 shard identity 协议更新。
+ Semantic consumer 以 shard identity 加 shard-relative owner location 与 record kind 作为该 immutable owner 的身份；同一 shard 内的 event、条目、anchor 和 link 不因前方其它 shard 插入而改变身份。changed shard 内无法证明 correspondence 的 owners 保守重建。纯 offset change 不重新提取 typed semantic facts。语法不合法的 current revision 发布有效区域 semantic changes，排除错误 owner/subtree 后立即撤回旧贡献，恢复后按同一 shard identity 协议更新。
 
  Change set 的 changed_fields 是 replacement 内 generic typed-owner 变化的保守并集：text_fields、direct_children 与 structure。syntax 不区分 declaration children，declaration 变化体现为 children 的 text 或结构变化；新增/删除无法配对的 shard 保守标记结构变化。reused projection 自身标识仅 absolute offset 变化，不扫描该 shard 内的 token 或 semantic record。flags 用于解释失效，不作为越过 valid typed view 的授权。
 

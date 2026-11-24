@@ -49,7 +49,7 @@
    plumb task unfocus notes/tasks.plumb#write-parser
    plumb task next --limit 3
 
- 任务操作的 TARGET 可以是文档任务的 `"path.plumb"，或列表任务的 `"path.plumb#task-id"。
+ 任务操作的 TARGET 可以是文档任务的 `"path.plumb"，或条目任务的 `"path.plumb#task-id"。
 
  task output 默认是 nested table；`"--flat" 省略 nesting indentation，`"--no-heading" 适合脚本。 complete/cancel 使用带 revision guard 的 shared operation 修改文件，并在同一次编辑里为 open 的 `"focused" 区间补上结束时间。
 
