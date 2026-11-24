@@ -80,6 +80,41 @@ fn facet_name(block: &OwnedBlock) -> Option<String> {
     plain_owned_element(&head[positions[0]]).filter(|name| !name.is_empty())
 }
 
+/// Root authoring rank (standard semantics 2.1): the document has no id, and its
+/// head is usually the title property, so properties precede facets.
+fn root_declaration_rank(block: &OwnedBlock) -> u8 {
+    match block {
+        OwnedBlock::Parsed {
+            marker: Some(marker),
+            ..
+        } if marker == "+" => 1,
+        _ => 0,
+    }
+}
+
+/// Merge each empty-range insertion with an edit touching the same position so
+/// the batch has strictly increasing, non-touching starts. An insertion at an
+/// edit's start precedes it; an insertion at an edit's end follows it.
+fn merge_touching_insertions(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
+    edits.sort_by_key(|edit| (edit.range.start, !edit.range.is_empty(), edit.range.end));
+    let mut merged: Vec<TextEdit> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        if let Some(previous) = merged.last_mut() {
+            if previous.range.is_empty() && previous.range.start == edit.range.start {
+                previous.new_text.push_str(&edit.new_text);
+                previous.range = edit.range;
+                continue;
+            }
+            if edit.range.is_empty() && previous.range.end == edit.range.start {
+                previous.new_text.push_str(&edit.new_text);
+                continue;
+            }
+        }
+        merged.push(edit);
+    }
+    merged
+}
+
 /// Read a root scalar/list property without materializing a document-wide syntax tree.
 /// Duplicate matching declarations are ambiguous and are rejected.
 pub fn green_root_declaration(
@@ -239,53 +274,77 @@ pub fn edit_green_root_declarations_at(
             }
         }
     }
-    let inserting = declarations
-        .iter()
-        .any(|d| d.range.is_none() && d.current.is_some());
+    // Existing declarations are replaced or removed in place and never move.
+    let source = document.source();
+    let newline = line_ending(source);
     let mut edits = Vec::new();
-    let mut region_blocks = Vec::new();
-    let mut original_region = Vec::new();
+    let mut anchors: Vec<(Range<usize>, OwnedBlock, bool)> = Vec::new();
+    let mut additions = Vec::new();
     for declaration in declarations {
-        if inserting
-            && declaration
-                .range
-                .as_ref()
-                .is_none_or(|range| region.start <= range.start && range.end <= region.end)
-        {
-            if let Some(block) = declaration.original {
-                original_region.push(block);
-            }
-            if let Some(block) = declaration.current {
-                region_blocks.push(block);
-            }
-        } else if declaration.current != declaration.original {
-            let range = declaration.range.unwrap();
-            edits.push(match declaration.current {
-                Some(block) => replace_green_block(document, range, &block)?,
-                None => TextEdit::replace_source(document.source(), range, "")?,
-            });
+        let Some(range) = declaration.range else {
+            additions.extend(declaration.current);
+            continue;
+        };
+        let mut terminated = source[..range.end].ends_with(newline);
+        if declaration.current != declaration.original {
+            let edit = match &declaration.current {
+                Some(block) => replace_green_block(document, range.clone(), block)?,
+                None => TextEdit::replace_source(source, range.clone(), "")?,
+            };
+            terminated = edit.new_text.ends_with(newline);
+            edits.push(edit);
         }
-    }
-    region_blocks.sort_by_key(|block| match block {
-        OwnedBlock::Parsed {
-            marker: Some(marker),
-            ..
-        } if marker == "+" => 1,
-        _ => 0,
-    });
-    if !intents.is_empty() && region_blocks != original_region {
-        let mut text = format_owned_blocks(&region_blocks, line_ending(document.source()))?;
-        if region.is_empty() && !text.is_empty() && !document.source().is_empty() {
-            text.push_str(line_ending(document.source()));
+        if let Some(block) = declaration.current {
+            if region.start <= range.start && range.end <= region.end {
+                anchors.push((range, block, terminated));
+            }
         }
-        edits.push(TextEdit::replace_source(
-            document.source(),
-            region.clone(),
-            text,
-        )?);
     }
 
-    edits.sort_by_key(|edit| edit.range.start);
+    // New declarations go to their slot in the selected region: properties
+    // before the region's first facet, facets at the region end.
+    let mut slots: Vec<(DeclarationSlot, Vec<OwnedBlock>)> = Vec::new();
+    for block in additions {
+        let slot = declaration_slot(
+            anchors
+                .iter()
+                .map(|(_, anchor, _)| Some(root_declaration_rank(anchor))),
+            root_declaration_rank(&block),
+        );
+        match slots.iter_mut().find(|(existing, _)| *existing == slot) {
+            Some((_, blocks)) => blocks.push(block),
+            None => slots.push((slot, vec![block])),
+        }
+    }
+    for (slot, mut blocks) in slots {
+        blocks.sort_by_key(root_declaration_rank);
+        edits.push(match slot {
+            DeclarationSlot::After(index) => {
+                let (range, anchor, terminated) = &anchors[index];
+                let mut text = declarations_after_text(source, range, anchor, &blocks)?;
+                if *terminated && !source[..range.end].ends_with(newline) {
+                    text = text
+                        .strip_prefix(newline)
+                        .ok_or(EditError::GeneratedInvalid)?
+                        .to_owned();
+                }
+                TextEdit::replace_source(source, range.end..range.end, text)?
+            }
+            DeclarationSlot::Before(index) => {
+                let (range, sibling, _) = &anchors[index];
+                let text = declarations_before_text(source, range.start, sibling, &blocks)?;
+                TextEdit::replace_source(source, range.start..range.start, text)?
+            }
+            DeclarationSlot::Head => {
+                let mut text = format_owned_blocks(&blocks, newline)?;
+                if !source.is_empty() {
+                    text.push_str(newline);
+                }
+                TextEdit::replace_source(source, region.start..region.start, text)?
+            }
+        });
+    }
+    let edits = merge_touching_insertions(edits);
     if let (Some(first), Some(last)) = (edits.first(), edits.last()) {
         let changed = apply_text_edits(document.source().to_owned(), edits.clone())?;
         let new_end = last
@@ -598,7 +657,7 @@ mod tests {
         let result = apply_text_edits(source.into(), edits).unwrap();
         assert_eq!(
             result,
-            "`= due dates\n\n `+ tomorrow\n\n`= due 2026-09-21T09:00:00+08:00\n\nBody.\n"
+            "`= due dates\n `+ tomorrow\n\n`= due 2026-09-21T09:00:00+08:00\n\nBody.\n"
         );
     }
 
@@ -627,6 +686,48 @@ mod tests {
         assert_eq!(
             green_root_declaration(&result, "focused").unwrap(),
             Some(scalar)
+        );
+    }
+
+    #[test]
+    fn root_insertions_keep_existing_region_bytes_and_order() {
+        for newline in ["\n", "\r\n"] {
+            let source = "`= title  Plan\n`= owner  me\n\n`+ custom\n\nBody\n".replace('\n', newline);
+            let document = GreenDocument::parse(&source);
+            let edits = edit_green_root_declarations(
+                &document,
+                &[
+                    RootDeclarationEdit::SetFacet {
+                        name: "task".into(),
+                        present: true,
+                    },
+                    RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar("done", "now")),
+                ],
+            )
+            .unwrap();
+            assert!(edits.iter().all(|edit| edit.range.is_empty()));
+            let result = apply_text_edits(source.clone(), edits).unwrap();
+            assert_eq!(
+                result,
+                "`= title  Plan\n`= owner  me\n`= done now\n\n`+ custom\n`+ task\n\nBody\n"
+                    .replace('\n', newline)
+            );
+        }
+        // Replacing the anchor and inserting after it is one edit.
+        let source = "`= title Plan\n\nBody\n";
+        let document = GreenDocument::parse(source);
+        let edits = edit_green_root_declarations(
+            &document,
+            &[
+                RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar("title", "New")),
+                RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar("done", "now")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            apply_text_edits(source.into(), edits).unwrap(),
+            "`= title New\n`= done now\n\nBody\n"
         );
     }
 }

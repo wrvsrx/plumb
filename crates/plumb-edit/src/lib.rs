@@ -448,7 +448,8 @@ impl OwnedDeclaration {
 pub struct MarkedOwnerRewrite {
     pub owner_range: Range<usize>,
     pub marker: String,
-    pub first_attribute: Option<OwnedAttribute>,
+    /// A new direct declaration inserted at its authoring slot.
+    pub declaration: Option<OwnedAttribute>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,7 +629,10 @@ impl OwnedBlock {
         }
     }
 
-    pub fn with_attributes(self, attributes: Vec<OwnedAttribute>) -> Self {
+    /// Replace this block's declarations with `attributes`, written in
+    /// authoring order (id, facet, property; stable within a rank).
+    pub fn with_attributes(self, mut attributes: Vec<OwnedAttribute>) -> Self {
+        attributes.sort_by_key(owned_attribute_rank);
         match self {
             Self::Parsed {
                 marker,
@@ -723,13 +727,16 @@ impl OwnedBlock {
         }
     }
 
-    pub fn push_attribute(&mut self, attribute: OwnedAttribute) {
+    /// Insert a new direct declaration at its authoring slot without moving
+    /// existing declarations (standard semantics 2.1).
+    pub fn insert_declaration(&mut self, attribute: OwnedAttribute) {
         if let Self::Parsed { children, .. } = self {
             let align_properties = matches!(attribute, OwnedAttribute::Pair { .. });
-            let index = children
-                .iter()
-                .rposition(|child| owned_declaration(child).is_some())
-                .map_or(0, |index| index + 1);
+            let index = declaration_slot(
+                children.iter().map(owned_declaration_rank),
+                owned_attribute_rank(&attribute),
+            )
+            .index();
             children.insert(index, attribute.into_block());
             if align_properties {
                 align_owned_property_run_at(children, index);
@@ -739,21 +746,9 @@ impl OwnedBlock {
         }
     }
 
-    pub fn prepend_attribute(&mut self, attribute: OwnedAttribute) {
-        if let Self::Parsed { children, .. } = self {
-            let align_properties = matches!(attribute, OwnedAttribute::Pair { .. });
-            children.insert(0, attribute.into_block());
-            if align_properties {
-                align_owned_property_run_at(children, 0);
-            }
-        } else {
-            panic!("anonymous raw blocks have no attributes");
-        }
-    }
-
-    pub fn extend_attributes(&mut self, attributes: impl IntoIterator<Item = OwnedAttribute>) {
+    pub fn insert_declarations(&mut self, attributes: impl IntoIterator<Item = OwnedAttribute>) {
         for attribute in attributes {
-            self.push_attribute(attribute);
+            self.insert_declaration(attribute);
         }
     }
 
@@ -843,10 +838,7 @@ impl OwnedBlock {
             children[index] = replacement;
             return Ok(true);
         }
-        let index = children
-            .iter()
-            .rposition(owned_declaration_like)
-            .map_or(0, |index| index + 1);
+        let index = declaration_slot(children.iter().map(owned_declaration_rank), 2).index();
         children.insert(index, replacement);
         Ok(true)
     }
@@ -890,10 +882,8 @@ impl OwnedBlock {
             .position(|child| owned_declaration_key(child).as_deref() == Some(key))
         else {
             let replacement = OwnedDeclaration::scalar(key, item).into_block()?;
-            let position = children
-                .iter()
-                .rposition(owned_declaration_like)
-                .map_or(0, |index| index + 1);
+            let position =
+                declaration_slot(children.iter().map(owned_declaration_rank), 2).index();
             children.insert(position, replacement);
             return Ok(true);
         };
@@ -1140,9 +1130,10 @@ fn owned_declaration_item(block: &OwnedBlock, expected_marker: &str) -> Option<S
     (!item.is_empty()).then_some(item)
 }
 
-/// Whether a direct child can take part in a declaration run, so a new
-/// declaration is inserted after the last one.
-fn owned_declaration_like(block: &OwnedBlock) -> bool {
+/// Authoring rank of a direct declaration child on a non-document owner
+/// (standard semantics 2.1): id, then facet, then property. Other children are
+/// not declarations and take no part in ordering.
+fn owned_declaration_rank(block: &OwnedBlock) -> Option<u8> {
     match block {
         OwnedBlock::Parsed {
             marker: Some(marker),
@@ -1150,12 +1141,82 @@ fn owned_declaration_like(block: &OwnedBlock) -> bool {
             raw: None,
             ..
         } => match marker.as_str() {
-            "=" => true,
-            "@" | "+" => children.is_empty(),
-            _ => false,
+            "@" if children.is_empty() => Some(0),
+            "+" if children.is_empty() => Some(1),
+            "=" => Some(2),
+            _ => None,
         },
-        _ => false,
+        _ => None,
     }
+}
+
+fn owned_attribute_rank(attribute: &OwnedAttribute) -> u8 {
+    match attribute {
+        OwnedAttribute::Id(_) => 0,
+        OwnedAttribute::Class(_) => 1,
+        OwnedAttribute::Pair { .. } => 2,
+    }
+}
+
+/// Rank of a direct syntax child, converting only declaration-marked children.
+fn syntax_declaration_rank(source: &str, block: &Block) -> Option<u8> {
+    match block {
+        Block::Parsed(parsed)
+            if parsed
+                .mark
+                .as_ref()
+                .is_some_and(|mark| matches!(mark.marker.as_str(), "@" | "+" | "=")) =>
+        {
+            owned_declaration_rank(&OwnedBlock::from_syntax(source, block))
+        }
+        _ => None,
+    }
+}
+
+/// Where a new declaration belongs among an owner's direct children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclarationSlot {
+    /// Directly after the declaration child at this index.
+    After(usize),
+    /// Directly before the declaration child at this index, which is not
+    /// preceded by another declaration.
+    Before(usize),
+    /// The owner has no declaration child: directly after the owner head.
+    Head,
+}
+
+impl DeclarationSlot {
+    fn index(self) -> usize {
+        match self {
+            Self::After(index) => index + 1,
+            Self::Before(index) => index,
+            Self::Head => 0,
+        }
+    }
+}
+
+/// The single slot policy shared by owned and source-level insertion: before
+/// the first declaration with a larger rank, otherwise after the last
+/// declaration, otherwise after the head. A slot directly following another
+/// declaration is anchored to that declaration so separators match the run it
+/// joins. Existing declarations are never moved, so an existing disorder stays.
+fn declaration_slot(ranks: impl IntoIterator<Item = Option<u8>>, rank: u8) -> DeclarationSlot {
+    let mut last = None;
+    let mut previous_is_declaration = false;
+    for (index, item) in ranks.into_iter().enumerate() {
+        if let Some(item) = item {
+            if item > rank {
+                return if previous_is_declaration {
+                    DeclarationSlot::After(index - 1)
+                } else {
+                    DeclarationSlot::Before(index)
+                };
+            }
+            last = Some(index);
+        }
+        previous_is_declaration = item.is_some();
+    }
+    last.map_or(DeclarationSlot::Head, DeclarationSlot::After)
 }
 
 fn plain_owned_element(inline: &OwnedInline) -> Option<String> {
@@ -1749,19 +1810,32 @@ pub fn green_block_attribute_target(
     result
 }
 
+/// Insert a new direct declaration on a marked owner at its authoring slot
+/// (standard semantics 2.1); existing declarations keep their bytes and order.
 pub fn insert_green_block_attribute(
     document: &GreenDocument,
     owner: Range<usize>,
-    position: AttributePosition,
     item: OwnedAttribute,
 ) -> Result<TextEdit, EditError> {
     let (parsed, local, offset) = green_block_target(document, &owner)?;
     let owner =
         parsed_block_with_range(&parsed.syntax.blocks, &local).ok_or(EditError::InvalidRange)?;
     let mark = owner.mark.as_ref().ok_or(EditError::InvalidRange)?;
-    let mut edit = EditSession::new(parsed, local)?;
-    edit.insert_attribute(&mark.attrs, mark.marker_range.end, position, item)?;
-    rebase_edit(edit.finish()?, offset)
+    let edit = match insert_owner_declaration(parsed, owner, &item.clone().into_block())? {
+        Some(edit) => edit,
+        None => {
+            let mut edit = EditSession::new(parsed, local)?;
+            edit.insert_attribute(
+                &mark.attrs,
+                mark.marker_range.end,
+                AttributePosition::First,
+                item,
+            )?;
+            edit.finish()?
+        }
+    };
+    validate_edited_revision(parsed, &edit)?;
+    rebase_edit(edit, offset)
 }
 
 /// Locate a direct `=` declaration by key on a parsed owner block, covering both
@@ -1816,8 +1890,8 @@ pub fn set_owned_declaration(
         validate_edited_revision(parsed, &edit)?;
         return Ok(Some(edit));
     }
-    let edit = match declaration_anchor(parsed, owner_block) {
-        Some(anchor) => insert_after_declaration_anchor(parsed, anchor, &replacement)?,
+    let edit = match insert_owner_declaration(parsed, owner_block, &replacement)? {
+        Some(edit) => edit,
         None => {
             let mut owned = OwnedBlock::from_parsed(&parsed.source, owner_block);
             owned.set_declaration(declaration)?;
@@ -1959,43 +2033,111 @@ fn parsed_declaration_child<'a>(
     })
 }
 
-/// The last direct declaration child, after which a new declaration belongs.
-fn declaration_anchor<'a>(parsed: &ParsedDocument, owner: &'a ParsedBlock) -> Option<&'a Block> {
-    owner
-        .children
-        .iter()
-        .rfind(|child| owned_declaration_like(&OwnedBlock::from_syntax(&parsed.source, child)))
+/// Insert one new declaration at its slot among `owner`'s direct children.
+/// Only the new declaration bytes are inserted. Returns `None` for the head
+/// slot (no declaration child), whose spelling the caller chooses.
+fn insert_owner_declaration(
+    parsed: &ParsedDocument,
+    owner: &ParsedBlock,
+    declaration: &OwnedBlock,
+) -> Result<Option<TextEdit>, EditError> {
+    let rank = owned_declaration_rank(declaration).ok_or(EditError::GeneratedInvalid)?;
+    let source = &parsed.source;
+    let slot = declaration_slot(
+        owner
+            .children
+            .iter()
+            .map(|child| syntax_declaration_rank(source, child)),
+        rank,
+    );
+    let blocks = std::slice::from_ref(declaration);
+    let edit = match slot {
+        DeclarationSlot::After(index) => {
+            let anchor = &owner.children[index];
+            let anchor_owned = OwnedBlock::from_syntax(source, anchor);
+            let text = declarations_after_text(source, anchor.range(), &anchor_owned, blocks)?;
+            TextEdit::replace(parsed, anchor.range().end..anchor.range().end, text)?
+        }
+        DeclarationSlot::Before(index) => {
+            let sibling = &owner.children[index];
+            let sibling_owned = OwnedBlock::from_syntax(source, sibling);
+            let start = sibling.range().start;
+            let text = declarations_before_text(source, start, &sibling_owned, blocks)?;
+            TextEdit::replace(parsed, start..start, text)?
+        }
+        DeclarationSlot::Head => return Ok(None),
+    };
+    Ok(Some(edit))
 }
 
-/// Insert a rendered declaration directly after an existing declaration anchor,
-/// using the anchor's indentation and the canonical sibling separator.
-fn insert_after_declaration_anchor(
-    parsed: &ParsedDocument,
-    anchor: &Block,
-    declaration: &OwnedBlock,
-) -> Result<TextEdit, EditError> {
-    let source = &parsed.source;
+/// Whether `next` may directly follow `previous` without a blank separator:
+/// same-marker siblings after a childless one stay compact.
+fn compact_declaration_siblings(previous: &OwnedBlock, next: &OwnedBlock) -> bool {
+    match (previous, next) {
+        (
+            OwnedBlock::Parsed {
+                marker: Some(previous),
+                children,
+                raw: None,
+                ..
+            },
+            OwnedBlock::Parsed {
+                marker: Some(next),
+                ..
+            },
+        ) => previous == next && children.is_empty(),
+        _ => false,
+    }
+}
+
+/// Text inserted at `anchor.end` placing `blocks` directly after the anchor
+/// declaration, with the anchor's indentation and canonical separators.
+fn declarations_after_text(
+    source: &str,
+    anchor: &Range<usize>,
+    anchor_block: &OwnedBlock,
+    blocks: &[OwnedBlock],
+) -> Result<String, EditError> {
+    let first = blocks.first().ok_or(EditError::GeneratedInvalid)?;
     let newline = line_ending(source);
-    let rendered = format_owned_blocks(std::slice::from_ref(declaration), newline)?;
-    let anchor_owned = OwnedBlock::from_syntax(source, anchor);
-    let compact = matches!(
-        &anchor_owned,
-        OwnedBlock::Parsed {
-            marker: Some(marker),
-            children,
-            ..
-        } if marker == "=" && children.is_empty()
-    );
-    let indent = " ".repeat(line_indent(source, anchor.range().start));
+    let rendered = format_owned_blocks(blocks, newline)?;
+    let indent = " ".repeat(line_indent(source, anchor.start));
     let mut text = String::new();
-    if !source[..anchor.range().end].ends_with(newline) {
+    if !source[..anchor.end].ends_with(newline) {
         text.push_str(newline);
     }
-    if !compact {
+    if !compact_declaration_siblings(anchor_block, first) {
         text.push_str(newline);
     }
     text.push_str(&indent_fragment(&rendered, &indent, newline));
-    TextEdit::replace(parsed, anchor.range().end..anchor.range().end, text)
+    Ok(text)
+}
+
+/// Text inserted at `start` placing `blocks` directly before the sibling that
+/// begins there, keeping the sibling at its own line and indentation.
+fn declarations_before_text(
+    source: &str,
+    start: usize,
+    sibling: &OwnedBlock,
+    blocks: &[OwnedBlock],
+) -> Result<String, EditError> {
+    let last = blocks.last().ok_or(EditError::GeneratedInvalid)?;
+    let newline = line_ending(source);
+    let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
+    let indent = &source[line_start..start];
+    if !indent.chars().all(|character| character == ' ') {
+        return Err(EditError::InvalidRange);
+    }
+    let rendered = format_owned_blocks(blocks, newline)?;
+    let mut text = indent_fragment(&rendered, indent, newline)
+        .strip_prefix(indent)
+        .ok_or(EditError::GeneratedInvalid)?
+        .to_string();
+    if !compact_declaration_siblings(last, sibling) {
+        text.push_str(newline);
+    }
+    text.push_str(indent);
+    Ok(text)
 }
 
 /// A minimal removal edit for one declaration block: the declaration's own
@@ -2122,8 +2264,13 @@ pub fn rewrite_marked_owners(
             mark.marker_range.clone(),
             rewrite.marker.clone(),
         )?);
-        if let Some(attribute) = &rewrite.first_attribute {
-            edits.push(prepend_owner_attribute(parsed, owner, attribute, newline)?);
+        if let Some(attribute) = &rewrite.declaration {
+            edits.push(
+                match insert_owner_declaration(parsed, owner, &attribute.clone().into_block())? {
+                    Some(edit) => edit,
+                    None => prepend_owner_attribute(parsed, owner, attribute, newline)?,
+                },
+            );
         }
     }
     let mut ranges = edits.iter().map(|edit| &edit.range).collect::<Vec<_>>();
@@ -3675,7 +3822,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_marked_owners_with_first_attributes_in_one_revision() {
+    fn rewrites_marked_owners_with_declarations_in_one_revision() {
         let source = "`task First\n `@ first\n\n`event Second\n";
         let parsed = parse(source);
         let first = parsed.syntax.blocks[0].range().clone();
@@ -3684,12 +3831,12 @@ mod tests {
             MarkedOwnerRewrite {
                 owner_range: first,
                 marker: "-".to_string(),
-                first_attribute: Some(OwnedAttribute::class("task")),
+                declaration: Some(OwnedAttribute::class("task")),
             },
             MarkedOwnerRewrite {
                 owner_range: second,
                 marker: "-".to_string(),
-                first_attribute: Some(OwnedAttribute::class("event")),
+                declaration: Some(OwnedAttribute::class("event")),
             },
         ];
         let edits = rewrite_marked_owners(&parsed, &rewrites).unwrap();
@@ -3697,7 +3844,7 @@ mod tests {
         let edited = apply_text_edits(source.to_string(), edits).unwrap();
         assert_eq!(
             edited,
-            "`- First\n\n `+ task\n\n `@ first\n\n`- Second\n `+ event\n"
+            "`- First\n `@ first\n\n `+ task\n\n`- Second\n `+ event\n"
         );
         assert!(parse(&edited).is_valid(), "{edited}");
         assert_eq!(
@@ -3706,7 +3853,7 @@ mod tests {
                 &[MarkedOwnerRewrite {
                     owner_range: 1..3,
                     marker: "-".to_string(),
-                    first_attribute: None,
+                    declaration: None,
                 }]
             ),
             Err(EditError::InvalidRange)
@@ -3714,7 +3861,7 @@ mod tests {
     }
 
     #[test]
-    fn marked_owner_rewrite_preserves_crlf_when_adding_a_first_attribute() {
+    fn marked_owner_rewrite_preserves_crlf_when_adding_a_declaration() {
         let source = "`task Work\r\n";
         let parsed = parse(source);
         let edits = rewrite_marked_owners(
@@ -3722,7 +3869,7 @@ mod tests {
             &[MarkedOwnerRewrite {
                 owner_range: parsed.syntax.blocks[0].range().clone(),
                 marker: "-".to_string(),
-                first_attribute: Some(OwnedAttribute::class("task")),
+                declaration: Some(OwnedAttribute::class("task")),
             }],
         )
         .unwrap();
@@ -3794,7 +3941,7 @@ mod tests {
             own_green_block(&green, task.range.clone()).unwrap(),
             expected
         );
-        expected.push_attribute(OwnedAttribute::quoted("done", "2026-09-05T12:00:00Z"));
+        expected.insert_declaration(OwnedAttribute::quoted("done", "2026-09-05T12:00:00Z"));
         assert_eq!(
             replace_green_block(&green, task.range.clone(), &expected).unwrap(),
             replace_owned_block(&parsed, task.range.clone(), &expected).unwrap()
@@ -3955,7 +4102,6 @@ mod tests {
             insert_green_block_attribute(
                 &green,
                 child.range.clone(),
-                AttributePosition::First,
                 OwnedAttribute::id("one"),
             )
             .unwrap(),
@@ -4816,7 +4962,7 @@ mod tests {
             "`- Task\n\n `+ task\n\n `@ task-id\n\n `= due tomorrow\n `= priority 20\n\n `note Keep\n";
         let parsed = parse(source);
         let mut owned = OwnedBlock::from_syntax(source, &parsed.syntax.blocks[0]);
-        owned.push_attribute(OwnedAttribute::quoted("created", "now"));
+        owned.insert_declaration(OwnedAttribute::quoted("created", "now"));
         let formatted = owned.format().unwrap();
         assert!(
             formatted.contains(" `= due      tomorrow\n `= priority 20\n `= created  now\n"),
@@ -4839,7 +4985,7 @@ mod tests {
         let source = "`- Task\n\n `= due tomorrow\n `= priority 20\n";
         let parsed = parse(source);
         let mut owned = OwnedBlock::from_syntax(source, &parsed.syntax.blocks[0]);
-        owned.prepend_attribute(OwnedAttribute::id("task-id"));
+        owned.insert_declaration(OwnedAttribute::id("task-id"));
         assert!(owned
             .format()
             .unwrap()
@@ -4993,5 +5139,139 @@ mod tag_authoring_tests {
             super::render_authored_declaration(super::OwnedDeclaration::list("tags", [""]))
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod declaration_order_tests {
+    use super::*;
+    use plumb_syntax::parse;
+
+    fn slot(ranks: &[Option<u8>], rank: u8) -> DeclarationSlot {
+        declaration_slot(ranks.iter().copied(), rank)
+    }
+
+    #[test]
+    fn declaration_slot_precedes_first_higher_rank_and_follows_lower_runs() {
+        use DeclarationSlot::*;
+        assert_eq!(slot(&[], 1), Head);
+        assert_eq!(slot(&[None], 0), Head);
+        assert_eq!(slot(&[Some(0)], 1), After(0));
+        assert_eq!(slot(&[Some(0), Some(1), Some(2)], 1), After(1));
+        assert_eq!(slot(&[Some(0), Some(1), Some(2)], 0), After(0));
+        assert_eq!(slot(&[Some(1), Some(2)], 0), Before(0));
+        assert_eq!(slot(&[Some(0), Some(2)], 2), After(1));
+        // A body block between declarations keeps the slot on the declaration.
+        assert_eq!(slot(&[Some(0), None, Some(2)], 1), Before(2));
+        assert_eq!(slot(&[Some(1), None], 2), After(0));
+        // Existing disorder is kept; the new item precedes the first higher rank.
+        assert_eq!(slot(&[Some(2), Some(0)], 1), Before(0));
+    }
+
+    fn markers(block: &OwnedBlock) -> Vec<String> {
+        let OwnedBlock::Parsed { children, .. } = block else {
+            return Vec::new();
+        };
+        children
+            .iter()
+            .filter_map(|child| match child {
+                OwnedBlock::Parsed {
+                    marker: Some(marker),
+                    head,
+                    ..
+                } => {
+                    let mut text = String::new();
+                    append_owned_plain_text(head, &mut text);
+                    Some(format!("{marker} {}", text.split_whitespace().next().unwrap_or("")))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn owned_insertion_keeps_id_facet_property_order() {
+        let source = "`- Item\n\n `@ item\n\n Body\n";
+        let parsed = parse(source);
+        let mut owned = OwnedBlock::from_syntax(source, &parsed.syntax.blocks[0]);
+        owned.insert_declaration(OwnedAttribute::class("task"));
+        owned.insert_declaration(OwnedAttribute::quoted("created", "now"));
+        assert_eq!(markers(&owned), ["@ item", "+ task", "= created"]);
+        let formatted = owned.format().unwrap();
+        assert!(
+            formatted.starts_with("`- Item\n\n `@ item\n\n `+ task\n\n `= created now\n\n Body"),
+            "{formatted:?}"
+        );
+
+        owned.insert_declaration(OwnedAttribute::id("ignored-duplicate"));
+        assert_eq!(markers(&owned)[..2], ["@ item", "@ ignored-duplicate"]);
+    }
+
+    #[test]
+    fn owned_insertion_never_moves_existing_disorder() {
+        let source = "`- Item\n\n `= created now\n\n `@ item\n";
+        let parsed = parse(source);
+        let mut owned = OwnedBlock::from_syntax(source, &parsed.syntax.blocks[0]);
+        owned.insert_declaration(OwnedAttribute::class("task"));
+        owned.insert_declaration(OwnedAttribute::quoted("due", "later"));
+        assert_eq!(markers(&owned), ["+ task", "= created", "@ item", "= due"]);
+    }
+
+    #[test]
+    fn built_blocks_write_declarations_in_authoring_order() {
+        let owned = OwnedBlock::marked("-", "Item").with_attributes(vec![
+            OwnedAttribute::quoted("created", "now"),
+            OwnedAttribute::class("task"),
+            OwnedAttribute::id("item"),
+            OwnedAttribute::class("custom"),
+        ]);
+        assert_eq!(
+            markers(&owned),
+            ["@ item", "+ task", "+ custom", "= created"]
+        );
+    }
+
+    #[test]
+    fn source_insertion_places_only_new_bytes_at_the_slot() {
+        for newline in ["\n", "\r\n"] {
+            let source = "`- Item\n\n `+ task\n\n `= created  now\n `= due      later\n\n Body\n"
+                .replace('\n', newline);
+            let green = GreenDocument::parse(&source);
+            let id = insert_green_block_attribute(&green, 0..source.len(), OwnedAttribute::id("item"))
+                .unwrap();
+            assert!(id.range.is_empty());
+            let edited = apply_text_edits(source.clone(), vec![id]).unwrap();
+            assert_eq!(
+                edited,
+                "`- Item\n\n `@ item\n\n `+ task\n\n `= created  now\n `= due      later\n\n Body\n"
+                    .replace('\n', newline)
+            );
+            assert!(format_green(&GreenDocument::parse(&edited)).unwrap().is_empty());
+
+            let facet = insert_green_block_attribute(
+                &green,
+                0..source.len(),
+                OwnedAttribute::class("event"),
+            )
+            .unwrap();
+            let edited = apply_text_edits(source.clone(), vec![facet]).unwrap();
+            assert_eq!(
+                edited,
+                "`- Item\n\n `+ task\n `+ event\n\n `= created  now\n `= due      later\n\n Body\n"
+                    .replace('\n', newline)
+            );
+            assert!(format_green(&GreenDocument::parse(&edited)).unwrap().is_empty());
+
+            let property = set_green_declaration(
+                &green,
+                0..source.len(),
+                OwnedDeclaration::scalar("wait", "soon"),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(property.range.is_empty());
+            let edited = apply_text_edits(source.clone(), vec![property]).unwrap();
+            assert!(edited.contains(&" `= due      later\n `= wait soon\n\n Body".replace('\n', newline)));
+        }
     }
 }

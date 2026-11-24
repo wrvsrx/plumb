@@ -572,8 +572,8 @@ impl Workspace {
         owned.retain_attributes(
             |attribute| !matches!(attribute, OwnedAttribute::Class(value) if value == "task"),
         );
-        owned.prepend_attribute(OwnedAttribute::class("task"));
-        owned.push_attribute(OwnedAttribute::quoted("created", timestamp));
+        owned.insert_declaration(OwnedAttribute::class("task"));
+        owned.insert_declaration(OwnedAttribute::quoted("created", timestamp));
         let edit = replace_green_block(entry.parsed.green(), item.range, &owned)
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -627,7 +627,7 @@ impl Workspace {
         }
         let mut owned = own_green_block(entry.parsed.green(), task.range.clone())
             .map_err(|_| TaskEditError::TaskNotFound)?;
-        owned.push_attribute(OwnedAttribute::quoted("created", timestamp));
+        owned.insert_declaration(OwnedAttribute::quoted("created", timestamp));
         let edit = replace_green_block(entry.parsed.green(), task.range.clone(), &owned)
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -689,7 +689,7 @@ impl Workspace {
         }
         let mut owned = own_green_block(entry.parsed.green(), task.range.clone())
             .map_err(|_| TaskEditError::TaskNotFound)?;
-        owned.push_attribute(OwnedAttribute::quoted(status.attribute(), timestamp));
+        owned.insert_declaration(OwnedAttribute::quoted(status.attribute(), timestamp));
         // The closure field and the focus interval end share one owned rewrite, so
         // the produced proposal carries both in a single revision edit.
         close_task_focus(&mut owned, task, timestamp)?;
@@ -1017,9 +1017,9 @@ impl Workspace {
         next.remove_declaration("focused");
 
         if task.id.is_none() {
-            current.push_attribute(OwnedAttribute::id(current_id));
+            current.insert_declaration(OwnedAttribute::id(current_id));
         }
-        current.push_attribute(OwnedAttribute::quoted(status.attribute(), timestamp));
+        current.insert_declaration(OwnedAttribute::quoted(status.attribute(), timestamp));
         close_task_focus(&mut current, task, timestamp)?;
         let edit = replace_green_blocks(entry.parsed.green(), task.range.clone(), &[current, next])
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
@@ -1478,7 +1478,7 @@ pub(super) fn update_owned_task(
             .as_ref()
             .map_or(timestamp, |created| created.value.as_str()),
     );
-    owned.extend_attributes(attributes);
+    owned.insert_declarations(attributes);
     set_reference_declaration(&mut owned, "depends", &input.depends);
     owned
 }
@@ -1513,7 +1513,7 @@ pub(super) fn set_reference_declaration(owned: &mut OwnedBlock, key: &str, value
     let declaration = match values {
         [] => return,
         [value] => {
-            owned.push_attribute(OwnedAttribute::quoted(key, value));
+            owned.insert_declaration(OwnedAttribute::quoted(key, value));
             return;
         }
         values => OwnedDeclaration::sequence(key, values.iter().cloned()),

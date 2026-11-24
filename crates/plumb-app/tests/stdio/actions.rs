@@ -1182,9 +1182,12 @@ fn document_task_actions_use_root_declarations_without_capturing_child_tasks() {
         if document {
             assert!(!text.contains("`- Child"));
             assert!(!text.contains(" `= focused"));
-            assert_eq!(edits[0]["range"]["start"]["line"], if line == 0 { 0 } else { 4 });
-            let facet = if line == 0 { "`+ task" } else { "`+ custom" };
-            assert!(text.find("`= focused").unwrap() < text.find(facet).unwrap());
+            // Only the new property is inserted, after the region's last property
+            // and before its facet; existing declarations are not rewritten.
+            assert_eq!(edits.len(), 1);
+            assert_eq!(edits[0]["range"]["start"], edits[0]["range"]["end"]);
+            assert_eq!(edits[0]["range"]["start"]["line"], if line == 0 { 1 } else { 5 });
+            assert!(!text.contains("`+ "));
         } else {
             assert!(text.contains(" `= focused"));
         }

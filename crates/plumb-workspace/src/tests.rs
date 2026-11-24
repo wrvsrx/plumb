@@ -4058,7 +4058,7 @@ fn task_authoring_operations_convert_items_and_add_created() {
             outer_conversion.document_changes[0].edits[0]
                 .new_text
                 .contains(
-                "`- Outer\n\n `+ task\n\n `@ outer\n\n `+ keep\n\n `= created 2026-07-20T10:00:00+08:00\n"
+                "`- Outer\n\n `@ outer\n\n `+ keep\n `+ task\n\n `= created 2026-07-20T10:00:00+08:00\n"
             ),
             "{}",
             outer_conversion.document_changes[0].edits[0].new_text
@@ -4170,35 +4170,28 @@ fn add_explicit_id_targets_the_deepest_block_and_generates_unique_slugs() {
         .add_explicit_id("note.plumb", source.find("Hello, World!").unwrap())
         .unwrap();
     assert_eq!(heading.document_changes[0].expected_revision, 7);
-    let edit = &heading.document_changes[0].edits[0];
+    let applied = |operation: &WorkspaceEdit| {
+        let edit = &operation.document_changes[0].edits[0];
+        let mut edited = source.to_string();
+        edited.replace_range(edit.range.clone(), &edit.new_text);
+        edited
+    };
+    // The id is inserted next to the head, before existing facets.
     assert!(
-        edit.new_text
-            .contains("`# Hello, World!\n\n `@ hello-world-2\n\n `+ keep\n"),
+        applied(&heading).starts_with("`# Hello, World!\n\n `@ hello-world-2\n\n `+ keep\n"),
         "{}",
-        edit.new_text
+        applied(&heading)
     );
 
     let nested = workspace
         .add_explicit_id("note.plumb", source.find("Nested title").unwrap())
         .unwrap();
-    assert!(
-        nested.document_changes[0].edits[0]
-            .new_text
-            .contains("`child Nested title\n\n  `@ nested-title\n"),
-        "{}",
-        nested.document_changes[0].edits[0].new_text
-    );
+    assert!(applied(&nested).contains("`child Nested title\n\n  `@ nested-title\n"), "{}", applied(&nested));
 
     let sibling_boundary = workspace
         .add_explicit_id("note.plumb", source.find("`node").unwrap())
         .unwrap();
-    assert!(
-        sibling_boundary.document_changes[0].edits[0]
-            .new_text
-            .contains("`node Outer\n\n `@ outer\n"),
-        "{}",
-        sibling_boundary.document_changes[0].edits[0].new_text
-    );
+    assert!(applied(&sibling_boundary).contains("`node Outer\n\n `@ outer\n"), "{}", applied(&sibling_boundary));
 
     assert_eq!(
         workspace.add_explicit_id("note.plumb", source.find("raw").unwrap()),
@@ -4209,11 +4202,9 @@ fn add_explicit_id_targets_the_deepest_block_and_generates_unique_slugs() {
         .add_explicit_id("note.plumb", source.find("Multiline attrs").unwrap())
         .unwrap();
     assert!(
-        multiline.document_changes[0].edits[0]
-            .new_text
-            .contains("`note Multiline attrs\n\n `@ multiline-attrs\n\n `+ keep\n"),
+        applied(&multiline).contains("`note Multiline attrs\n\n `@ multiline-attrs\n\n `+ keep\n"),
         "{}",
-        multiline.document_changes[0].edits[0].new_text
+        applied(&multiline)
     );
 
     for operation in [&heading, &nested, &sibling_boundary, &multiline] {
@@ -4383,8 +4374,17 @@ fn recurring_task_status_advances_and_clones_the_task_losslessly() {
         edited.replace_range(edit.range, &edit.new_text);
     }
 
-    assert!(edited.contains("`@ monthly-review-2026-01-31"));
-    assert!(edited.contains("`= done 2026-01-31T10:00:00+08:00\n"));
+    // The generated id sits next to the head and the closure field joins the
+    // existing property run.
+    assert!(
+        edited.starts_with("`- Monthly review\n\n `@ monthly-review-2026-01-31\n\n `+ task\n"),
+        "{edited}"
+    );
+    assert!(
+        edited.contains("`= focused 2026-01-25T09:00:00+08:00--2026-01-31T10:00:00+08:00\n `= done    2026-01-31T10:00:00+08:00\n"),
+        "{edited}"
+    );
+    assert!(edited.contains("`- Monthly review\n\n `@ monthly-review-2026-02-28\n\n `+ task\n"), "{edited}");
     assert!(edited.contains("`@ monthly-review-2026-02-28"));
     assert!(edited.contains("`= created 2026-01-31T10:00:00+08:00\n"));
     assert!(edited.contains("2026-02-28T09:00:00+08:00"));
@@ -5504,8 +5504,9 @@ fn converts_event_shorthand_list_item_in_place() {
     assert!(kept.contains("`@ mine"), "{kept}");
     assert!(kept.contains("`+ kind"), "{kept}");
     assert!(kept.contains("\n `+ event\n"), "{kept}");
+    // The facet follows existing ids and facets instead of preceding them.
     assert!(
-        kept.contains("`- 11:00--11:20 review\n\n `+ event\n"),
+        kept.contains("`- 11:00--11:20 review\n\n `@ mine\n\n `+ kind\n `+ event\n"),
         "{kept}"
     );
 
@@ -7112,3 +7113,4 @@ fn source_selection_requires_matching_revision_in_memory_and_persistent_facts() 
         }
     }
 }
+

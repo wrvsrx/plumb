@@ -17,7 +17,7 @@ use plumb_edit::{
     insert_green_block_attribute, insert_green_child_blocks, insert_green_top_level_blocks_after,
     move_green_block, next_green_sibling_block, own_deepest_green_marked_block, own_green_block,
     own_green_marked_block_groups, prepend_green_blocks, remove_green_block, replace_green_block,
-    AttributePosition, EditError, OwnedAttribute, OwnedBlock, OwnedInline,
+    EditError, OwnedAttribute, OwnedBlock, OwnedInline,
 };
 pub use plumb_edit::{apply_text_edits, TextEdit};
 #[cfg(test)]
@@ -1926,7 +1926,6 @@ impl Workspace {
         let edit = insert_green_block_attribute(
             entry.parsed.green(),
             target.range,
-            AttributePosition::First,
             OwnedAttribute::id(id),
         )
         .map_err(|_| ExplicitIdError::GeneratedInvalid)?;
@@ -2384,9 +2383,9 @@ impl Workspace {
         owned.retain_attributes(
             |attribute| !matches!(attribute, OwnedAttribute::Class(value) if value == "event"),
         );
-        owned.prepend_attribute(OwnedAttribute::class("event"));
+        owned.insert_declaration(OwnedAttribute::class("event"));
         strip_event_shorthand_prefix(&mut owned)?;
-        owned.extend_attributes(event_attributes(&input, &current.output.metadata()));
+        owned.insert_declarations(event_attributes(&input, &current.output.metadata()));
         tasks::set_reference_declaration(&mut owned, "tasks", &input.tasks);
         prepend_event_schedule(&mut owned, &input);
         let event_edit = replace_green_block(entry.parsed.green(), item.range, &owned)
@@ -2441,8 +2440,8 @@ impl Workspace {
                 if strip_event_shorthand_prefix(owned).is_err() {
                     continue;
                 }
-                owned.prepend_attribute(OwnedAttribute::class("event"));
-                owned.extend_attributes(event_attributes(&input, metadata));
+                owned.insert_declaration(OwnedAttribute::class("event"));
+                owned.insert_declarations(event_attributes(&input, metadata));
                 tasks::set_reference_declaration(owned, "tasks", &input.tasks);
                 prepend_event_schedule(owned, &input);
                 converted += 1;
@@ -2805,7 +2804,7 @@ impl Workspace {
         owned.retain_attributes(|attribute| {
             !matches!(attribute, OwnedAttribute::Pair { key, .. } if matches!(key.as_str(), "date" | "timezone" | "at" | "start" | "end" | "tasks"))
         });
-        owned.extend_attributes(event_attributes(input, &current.output.metadata()));
+        owned.insert_declarations(event_attributes(input, &current.output.metadata()));
         tasks::set_reference_declaration(&mut owned, "tasks", &input.tasks);
         let edit = replace_green_block(entry.parsed.green(), event.range.clone(), &owned)
             .map_err(|_| EventEditError::GeneratedInvalid)?;
@@ -3629,14 +3628,14 @@ fn prepare_recurring_task_clone(
             .retain_attributes(persistent_task_attribute);
     }
 
-    owned.push_attribute(OwnedAttribute::id(context.next_id));
-    owned.push_attribute(OwnedAttribute::quoted("created", context.timestamp));
-    owned.push_attribute(OwnedAttribute::quoted("due", context.next_due));
+    owned.insert_declaration(OwnedAttribute::id(context.next_id));
+    owned.insert_declaration(OwnedAttribute::quoted("created", context.timestamp));
+    owned.insert_declaration(OwnedAttribute::quoted("due", context.next_due));
     if let Some(wait) = context.next_wait {
-        owned.push_attribute(OwnedAttribute::quoted("wait", wait));
+        owned.insert_declaration(OwnedAttribute::quoted("wait", wait));
     }
-    owned.push_attribute(OwnedAttribute::quoted("recur", context.recur));
-    owned.push_attribute(OwnedAttribute::quoted(
+    owned.insert_declaration(OwnedAttribute::quoted("recur", context.recur));
+    owned.insert_declaration(OwnedAttribute::quoted(
         "prev",
         format!("#{}", context.current_id),
     ));
