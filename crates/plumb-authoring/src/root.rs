@@ -1,5 +1,16 @@
-//! Owned edits to direct document declarations, independent of domain semantics.
-use super::*;
+//! Document root declarations: metadata regions and the root transaction.
+use std::ops::Range;
+
+use plumb_edit::{
+    edit_green_root_children, green_root_children, green_root_markers, owned_positional_indices,
+    plain_owned_argument, plain_owned_element, ChildRanking, EditError, OwnedBlock,
+    RootChildEdit, TextEdit,
+};
+use plumb_syntax::GreenDocument;
+
+use crate::declarations::{
+    owned_block_declaration, owned_declaration_key, OwnedDeclaration, FACET, PROPERTY,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootDeclarationEdit {
@@ -8,39 +19,29 @@ pub enum RootDeclarationEdit {
     SetFacet { name: String, present: bool },
 }
 
-struct RootDeclaration {
-    range: Option<Range<usize>>,
-    original: Option<OwnedBlock>,
-    current: Option<OwnedBlock>,
+const ROOT_MARKERS: &[&str] = &[PROPERTY, FACET];
+
+/// Root authoring rank (standard semantics 2.1): the document has no id, and its
+/// head is usually the title property, so properties precede facets.
+fn root_declaration_rank(block: &OwnedBlock) -> Option<u8> {
+    match block {
+        OwnedBlock::Parsed {
+            marker: Some(marker),
+            ..
+        } if marker == FACET => Some(1),
+        OwnedBlock::Parsed {
+            marker: Some(marker),
+            ..
+        } if marker == PROPERTY => Some(0),
+        _ => None,
+    }
 }
 
-fn root_declarations(document: &GreenDocument) -> Result<Vec<RootDeclaration>, EditError> {
-    if !document.is_valid() {
-        return Err(EditError::GeneratedInvalid);
+fn root_ranking() -> ChildRanking<'static> {
+    ChildRanking {
+        markers: ROOT_MARKERS,
+        rank: &root_declaration_rank,
     }
-    let mut result = Vec::new();
-    for shard in document.shards() {
-        let parsed = shard.shard().parsed();
-        for block in &parsed.syntax.blocks {
-            let Block::Parsed(owner) = block else {
-                continue;
-            };
-            if !owner
-                .mark
-                .as_ref()
-                .is_some_and(|mark| matches!(mark.marker.as_str(), "+" | "="))
-            {
-                continue;
-            }
-            let owned = OwnedBlock::from_parsed(&parsed.source, owner);
-            result.push(RootDeclaration {
-                range: Some(owner.range.start + shard.offset()..owner.range.end + shard.offset()),
-                original: Some(owned.clone()),
-                current: Some(owned),
-            });
-        }
-    }
-    Ok(result)
 }
 
 fn root_property_key(block: &OwnedBlock) -> Option<String> {
@@ -51,7 +52,7 @@ fn root_property_key(block: &OwnedBlock) -> Option<String> {
         raw: None,
     } = block
     {
-        if marker == "=" && !children.is_empty() {
+        if marker == PROPERTY && !children.is_empty() {
             return plain_owned_argument(head)
                 .map(|key| key.trim().to_owned())
                 .filter(|key| !key.is_empty());
@@ -70,7 +71,7 @@ fn facet_name(block: &OwnedBlock) -> Option<String> {
     else {
         return None;
     };
-    if marker != "+" || !children.is_empty() {
+    if marker != FACET || !children.is_empty() {
         return None;
     }
     let positions = owned_positional_indices(head);
@@ -80,41 +81,6 @@ fn facet_name(block: &OwnedBlock) -> Option<String> {
     plain_owned_element(&head[positions[0]]).filter(|name| !name.is_empty())
 }
 
-/// Root authoring rank (standard semantics 2.1): the document has no id, and its
-/// head is usually the title property, so properties precede facets.
-fn root_declaration_rank(block: &OwnedBlock) -> u8 {
-    match block {
-        OwnedBlock::Parsed {
-            marker: Some(marker),
-            ..
-        } if marker == "+" => 1,
-        _ => 0,
-    }
-}
-
-/// Merge each empty-range insertion with an edit touching the same position so
-/// the batch has strictly increasing, non-touching starts. An insertion at an
-/// edit's start precedes it; an insertion at an edit's end follows it.
-fn merge_touching_insertions(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
-    edits.sort_by_key(|edit| (edit.range.start, !edit.range.is_empty(), edit.range.end));
-    let mut merged: Vec<TextEdit> = Vec::with_capacity(edits.len());
-    for edit in edits {
-        if let Some(previous) = merged.last_mut() {
-            if previous.range.is_empty() && previous.range.start == edit.range.start {
-                previous.new_text.push_str(&edit.new_text);
-                previous.range = edit.range;
-                continue;
-            }
-            if edit.range.is_empty() && previous.range.end == edit.range.start {
-                previous.new_text.push_str(&edit.new_text);
-                continue;
-            }
-        }
-        merged.push(edit);
-    }
-    merged
-}
-
 /// Read a root scalar/list property without materializing a document-wide syntax tree.
 /// Duplicate matching declarations are ambiguous and are rejected.
 pub fn green_root_declaration(
@@ -122,13 +88,12 @@ pub fn green_root_declaration(
     key: &str,
 ) -> Result<Option<OwnedDeclaration>, EditError> {
     let mut found = None;
-    for declaration in root_declarations(document)? {
-        let block = declaration.current.as_ref().unwrap();
-        if root_property_key(block).as_deref() == Some(key) {
+    for child in green_root_children(document, ROOT_MARKERS)? {
+        if root_property_key(&child.block).as_deref() == Some(key) {
             if found.is_some() {
                 return Err(EditError::GeneratedInvalid);
             }
-            found = Some(owned_block_declaration(block).ok_or(EditError::GeneratedInvalid)?);
+            found = Some(owned_block_declaration(&child.block).ok_or(EditError::GeneratedInvalid)?);
         }
     }
     Ok(found)
@@ -142,25 +107,19 @@ pub fn root_declaration_region(
     let mut regions: Vec<Range<usize>> = Vec::new();
     let mut active = false;
     let mut facet = false;
-    for shard in document.shards() {
-        for block in &shard.shard().parsed().syntax.blocks {
-            let marker = match block {
-                Block::Parsed(owner) => owner.mark.as_ref().map(|m| m.marker.as_str()),
-                _ => None,
-            };
-            if !matches!(marker, Some("=" | "+")) {
-                active = false;
-                continue;
-            }
-            let range = block.range().start + shard.offset()..block.range().end + shard.offset();
-            if !active || (facet && marker == Some("=")) {
-                regions.push(range);
-            } else {
-                regions.last_mut().unwrap().end = range.end;
-            }
-            active = true;
-            facet = marker == Some("+");
+    for (range, marker) in green_root_markers(document) {
+        let marker = marker.as_deref();
+        if !matches!(marker, Some(m) if m == PROPERTY || m == FACET) {
+            active = false;
+            continue;
         }
+        if !active || (facet && marker == Some(PROPERTY)) {
+            regions.push(range);
+        } else {
+            regions.last_mut().unwrap().end = range.end;
+        }
+        active = true;
+        facet = marker == Some(FACET);
     }
     match cursor {
         Some(cursor) => {
@@ -202,6 +161,9 @@ pub fn edit_green_root_declarations_at(
     intents: &[RootDeclarationEdit],
     cursor: Option<usize>,
 ) -> Result<Vec<TextEdit>, EditError> {
+    if !document.is_valid() {
+        return Err(EditError::GeneratedInvalid);
+    }
     let region = root_declaration_region(document, cursor);
     if cursor.is_some()
         && region.is_none()
@@ -210,13 +172,17 @@ pub fn edit_green_root_declarations_at(
         return Err(EditError::InvalidRange);
     }
     let region = region.unwrap_or(0..0);
-    let mut declarations = root_declarations(document)?;
+    // (range, original, current); new declarations have no range.
+    let mut declarations = green_root_children(document, ROOT_MARKERS)?
+        .into_iter()
+        .map(|child| (Some(child.range), Some(child.block.clone()), Some(child.block)))
+        .collect::<Vec<_>>();
     for intent in intents {
         let matches = declarations
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| {
-                let block = entry.current.as_ref()?;
+            .filter_map(|(index, (_, _, current))| {
+                let block = current.as_ref()?;
                 let matches = match intent {
                     RootDeclarationEdit::SetProperty(declaration) => {
                         root_property_key(block).as_deref() == Some(declaration.key.as_str())
@@ -235,15 +201,11 @@ pub fn edit_green_root_declarations_at(
             RootDeclarationEdit::SetProperty(declaration) => {
                 let replacement = declaration.clone().into_block()?;
                 match matches.as_slice() {
-                    [] => declarations.push(RootDeclaration {
-                        range: None,
-                        original: None,
-                        current: Some(replacement),
-                    }),
+                    [] => declarations.push((None, None, Some(replacement))),
                     [index] => {
-                        let existing = declarations[*index].current.as_ref().unwrap();
+                        let existing = declarations[*index].2.as_ref().unwrap();
                         if owned_block_declaration(existing).as_ref() != Some(declaration) {
-                            declarations[*index].current = Some(replacement);
+                            declarations[*index].2 = Some(replacement);
                         }
                     }
                     _ => return Err(EditError::GeneratedInvalid),
@@ -257,118 +219,39 @@ pub fn edit_green_root_declarations_at(
                     return Err(EditError::GeneratedInvalid);
                 }
                 if matches.is_empty() {
-                    let mut block = OwnedBlock::marked("+", "");
+                    let mut block = OwnedBlock::marked(FACET, "");
                     block.set_head_text_arguments([name]);
-                    declarations.push(RootDeclaration {
-                        range: None,
-                        original: None,
-                        current: Some(block),
-                    });
+                    declarations.push((None, None, Some(block)));
                 }
             }
             RootDeclarationEdit::RemoveProperty(_)
             | RootDeclarationEdit::SetFacet { present: false, .. } => {
                 for index in matches {
-                    declarations[index].current = None;
+                    declarations[index].2 = None;
                 }
             }
         }
     }
-    // Existing declarations are replaced or removed in place and never move.
-    let source = document.source();
-    let newline = line_ending(source);
-    let mut edits = Vec::new();
-    let mut anchors: Vec<(Range<usize>, OwnedBlock, bool)> = Vec::new();
-    let mut additions = Vec::new();
-    for declaration in declarations {
-        let Some(range) = declaration.range else {
-            additions.extend(declaration.current);
-            continue;
-        };
-        let mut terminated = source[..range.end].ends_with(newline);
-        if declaration.current != declaration.original {
-            let edit = match &declaration.current {
-                Some(block) => replace_green_block(document, range.clone(), block)?,
-                None => TextEdit::replace_source(source, range.clone(), "")?,
-            };
-            terminated = edit.new_text.ends_with(newline);
-            edits.push(edit);
-        }
-        if let Some(block) = declaration.current {
-            if region.start <= range.start && range.end <= region.end {
-                anchors.push((range, block, terminated));
-            }
-        }
+    let changes = declarations
+        .into_iter()
+        .filter(|(_, original, current)| original != current)
+        .map(|(range, _, current)| match (range, current) {
+            (None, Some(block)) => RootChildEdit::Insert(block),
+            (Some(range), Some(block)) => RootChildEdit::Replace { range, block },
+            (Some(range), None) => RootChildEdit::Remove(range),
+            (None, None) => unreachable!("new declarations are present"),
+        })
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(Vec::new());
     }
-
-    // New declarations go to their slot in the selected region: properties
-    // before the region's first facet, facets at the region end.
-    let mut slots: Vec<(DeclarationSlot, Vec<OwnedBlock>)> = Vec::new();
-    for block in additions {
-        let slot = declaration_slot(
-            anchors
-                .iter()
-                .map(|(_, anchor, _)| Some(root_declaration_rank(anchor))),
-            root_declaration_rank(&block),
-        );
-        match slots.iter_mut().find(|(existing, _)| *existing == slot) {
-            Some((_, blocks)) => blocks.push(block),
-            None => slots.push((slot, vec![block])),
-        }
-    }
-    for (slot, mut blocks) in slots {
-        blocks.sort_by_key(root_declaration_rank);
-        edits.push(match slot {
-            DeclarationSlot::After(index) => {
-                let (range, anchor, terminated) = &anchors[index];
-                let mut text = declarations_after_text(source, range, anchor, &blocks)?;
-                if *terminated && !source[..range.end].ends_with(newline) {
-                    text = text
-                        .strip_prefix(newline)
-                        .ok_or(EditError::GeneratedInvalid)?
-                        .to_owned();
-                }
-                TextEdit::replace_source(source, range.end..range.end, text)?
-            }
-            DeclarationSlot::Before(index) => {
-                let (range, sibling, _) = &anchors[index];
-                let text = declarations_before_text(source, range.start, sibling, &blocks)?;
-                TextEdit::replace_source(source, range.start..range.start, text)?
-            }
-            DeclarationSlot::Head => {
-                let mut text = format_owned_blocks(&blocks, newline)?;
-                if !source.is_empty() {
-                    text.push_str(newline);
-                }
-                TextEdit::replace_source(source, region.start..region.start, text)?
-            }
-        });
-    }
-    let edits = merge_touching_insertions(edits);
-    if let (Some(first), Some(last)) = (edits.first(), edits.last()) {
-        let changed = apply_text_edits(document.source().to_owned(), edits.clone())?;
-        let new_end = last
-            .range
-            .end
-            .checked_add_signed(changed.len() as isize - document.source().len() as isize)
-            .ok_or(EditError::InvalidRange)?;
-        let parsed = document.reparse_from_change(
-            changed,
-            plumb_syntax::SourceChange {
-                old_range: first.range.start..last.range.end,
-                new_range: first.range.start..new_end,
-            },
-        );
-        if !parsed.document.is_valid() {
-            return Err(EditError::GeneratedInvalid);
-        }
-    }
-    Ok(edits)
+    edit_green_root_children(document, region, &changes, root_ranking())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plumb_edit::{apply_text_edits, format_green};
 
     #[test]
     fn region_cursor_accepts_eof_but_rejects_leading_blank_line() {

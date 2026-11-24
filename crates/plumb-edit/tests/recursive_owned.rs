@@ -81,13 +81,13 @@ fn owned_children_follow_head_sensitive_spacing() {
 fn explicit_argument_alignment_is_a_format_fixed_point() {
     let source = "`= a one\n`= long two\n";
     let parsed = parse(source);
-    let edits = align_block_arguments(&parsed, source.find("a one").unwrap()).unwrap();
+    let edits = align_block_arguments(&parsed, source.find("a one").unwrap(), &first_rest).unwrap();
     let aligned = apply_text_edits(source.to_string(), edits).unwrap();
     assert_eq!(aligned, "`= a    one\n`= long two\n");
 
     let parsed = parse(aligned);
     assert!(
-        align_block_arguments(&parsed, parsed.source.find("a    one").unwrap())
+        align_block_arguments(&parsed, parsed.source.find("a    one").unwrap(), &first_rest)
             .unwrap()
             .is_empty()
     );
@@ -100,10 +100,18 @@ fn explicit_argument_alignment_is_a_format_fixed_point() {
 fn adjacency_is_not_treated_as_alignment_padding() {
     let source = "`row a`!{x}b\n`row aa`!{x}b\n";
     let parsed = parse(source);
-    assert!(align_block_arguments(&parsed, source.find("row").unwrap())
+    assert!(align_block_arguments(&parsed, source.find("row").unwrap(), &elements)
         .unwrap()
         .is_empty());
     assert!(plumb_edit::format(&parsed, FormatScope::Document)
         .unwrap()
         .is_empty());
+}
+
+fn first_rest(_: &plumb_syntax::ParsedBlock) -> Option<plumb_edit::ColumnSplit> {
+    Some(plumb_edit::ColumnSplit::FirstRest)
+}
+
+fn elements(_: &plumb_syntax::ParsedBlock) -> Option<plumb_edit::ColumnSplit> {
+    Some(plumb_edit::ColumnSplit::Elements)
 }

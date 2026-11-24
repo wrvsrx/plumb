@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/plumb-syntax",
   "crates/plumb-edit",
+  "crates/plumb-authoring",
   "crates/plumb-format",
   "crates/plumb-semantics",
   "crates/plumb-workspace",

@@ -96,7 +96,7 @@ pub fn import(document: &Pandoc) -> Result<String, String> {
             .join("; ");
         return Err(format!("generated plumb is invalid: {diagnostics}"));
     }
-    let migration = plumb_edit::sectionize_imported_headings(&parsed, &prefix)
+    let migration = plumb_authoring::sectionize_imported_headings(&parsed, &prefix)
         .map_err(|_| "cannot construct structural sections".to_string())?;
     let source = plumb_edit::apply_text_edits(source, migration)
         .map_err(|_| "cannot apply section conversion".to_string())?;
@@ -193,7 +193,7 @@ fn render_metadata_entry(
                 .iter()
                 .map(tag_metadata_label)
                 .collect::<Result<Vec<_>, _>>()?;
-            return plumb_edit::render_authored_declaration(plumb_edit::OwnedDeclaration::list(
+            return plumb_authoring::render_authored_declaration(plumb_authoring::OwnedDeclaration::list(
                 "tags", labels,
             ))
             .map(|source| source.trim_end().to_owned())
@@ -916,8 +916,8 @@ fn render_attrs(attrs: &Attr, consumed_pair: Option<&str>) -> Result<String, Str
             if tags.is_empty() || tags.iter().any(|v| v.trim().is_empty()) {
                 return Err("data-plumb-tags labels must be nonempty".into());
             }
-            let declaration = plumb_edit::render_authored_declaration(
-                plumb_edit::OwnedDeclaration::list("tags", tags),
+            let declaration = plumb_authoring::render_authored_declaration(
+                plumb_authoring::OwnedDeclaration::list("tags", tags),
             )
             .map_err(|_| "cannot render tags declaration")?;
             items.push(declaration.trim_end().to_owned());

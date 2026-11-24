@@ -515,8 +515,9 @@ fn offers_add_explicit_id_for_the_deepest_unanchored_block() {
             .contains("`@ same-title-2"),
         "{change:#}"
     );
+    // Only the id is inserted, directly after the target head on line 5.
     assert_eq!(change["edits"][0]["range"]["start"]["line"], 5);
-    assert_eq!(change["edits"][0]["range"]["start"]["character"], 0);
+    assert_eq!(change["edits"][0]["range"]["start"], change["edits"][0]["range"]["end"]);
 
     assert!(response(&output, 3)["result"]
         .as_array()

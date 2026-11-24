@@ -12,12 +12,15 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Timelike};
+use plumb_authoring::{
+    align_green_block_arguments, green_block_attribute_target, insert_green_block_attribute,
+    Declarations, OwnedAttribute,
+};
 use plumb_edit::{
-    align_green_block_arguments, append_green_blocks, green_block_attribute_target,
-    insert_green_block_attribute, insert_green_child_blocks, insert_green_top_level_blocks_after,
+    append_green_blocks, insert_green_child_blocks, insert_green_top_level_blocks_after,
     move_green_block, next_green_sibling_block, own_deepest_green_marked_block, own_green_block,
     own_green_marked_block_groups, prepend_green_blocks, remove_green_block, replace_green_block,
-    EditError, OwnedAttribute, OwnedBlock, OwnedInline,
+    EditError, OwnedBlock, OwnedInline,
 };
 pub use plumb_edit::{apply_text_edits, TextEdit};
 #[cfg(test)]
@@ -2302,7 +2305,7 @@ impl Workspace {
             return Err(MetadataInsertError::CursorNotAtDocumentStart);
         }
 
-        let metadata = plumb_edit::aligned_associations(&[("title", title), ("created", created)]);
+        let metadata = plumb_authoring::aligned_associations(&[("title", title), ("created", created)]);
         let edit = prepend_green_blocks(entry.parsed.green(), &metadata)
             .map_err(|_| MetadataInsertError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -2724,7 +2727,7 @@ impl Workspace {
             moved,
         )
         .map_err(|error| match error {
-            EditError::InvalidRange | EditError::InvalidAttributePosition => {
+            EditError::InvalidRange => {
                 TaskAuthoringError::InvalidPlacement
             }
             EditError::OverlappingEdits | EditError::GeneratedInvalid => {

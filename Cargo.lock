@@ -1877,6 +1877,7 @@ dependencies = [
  "clap 4.6.2",
  "futures",
  "lsp-types",
+ "plumb-authoring",
  "plumb-edit",
  "plumb-export",
  "plumb-import",
@@ -1892,6 +1893,15 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "plumb-authoring"
+version = "0.47.1-dev"
+dependencies = [
+ "plumb-edit",
+ "plumb-semantics",
+ "plumb-syntax",
 ]
 
 [[package]]
@@ -1925,6 +1935,7 @@ name = "plumb-import"
 version = "0.47.1-dev"
 dependencies = [
  "pandoc_types",
+ "plumb-authoring",
  "plumb-edit",
  "plumb-export",
  "plumb-semantics",
@@ -2009,6 +2020,7 @@ dependencies = [
  "ignore",
  "im",
  "libsqlite3-sys",
+ "plumb-authoring",
  "plumb-edit",
  "plumb-export",
  "plumb-format",

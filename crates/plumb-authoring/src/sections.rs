@@ -1,5 +1,5 @@
 //! Explicit conversion of legacy section ownership and table spellings.
-use crate::{EditError, TextEdit};
+use plumb_edit::{EditError, TextEdit};
 use plumb_syntax::{AttrItem, Block, Inline, ParsedDocument};
 
 fn level(block: &Block, max: usize, prefix: Option<&str>) -> Option<usize> {
@@ -179,18 +179,7 @@ fn finish(parsed: &ParsedDocument, mut render: ParsedDocument) -> Result<Vec<Tex
         }
     }
     reindent(&mut render.syntax.blocks, 0, &mut render.source);
-    let rendered = plumb_format::format_parsed(&render).map_err(|_| EditError::GeneratedInvalid)?;
-    if !plumb_syntax::parse(&rendered).is_valid() {
-        return Err(EditError::GeneratedInvalid);
-    }
-    if rendered == parsed.source {
-        return Ok(Vec::new());
-    }
-    Ok(vec![TextEdit::replace(
-        parsed,
-        0..parsed.source.len(),
-        rendered,
-    )?])
+    plumb_edit::replace_with_restructured(parsed, &render)
 }
 
 #[cfg(test)]
@@ -201,7 +190,7 @@ mod tests {
         let source = "`- Title\n `+ section\n `+ task\n\n Body\n\nFollowing sibling\n\n`table Caption\n `- compact\n  `+ section\n `-\n  `- Cell\n   `+ section\n\n   `- Inner\n    `+ section\n\n`= data\n `- Value\n  `+ section\n";
         let parsed = plumb_syntax::parse(source);
         assert!(parsed.is_valid(), "{:?}", parsed.diagnostics);
-        let result = crate::apply_text_edits(
+        let result = plumb_edit::apply_text_edits(
             source.into(),
             canonicalize_structure_markers(&parsed).unwrap(),
         )
@@ -228,7 +217,7 @@ mod tests {
         let source = "`# Heading\n\n`table Caption\n `- a b\n\n`text\"\n `table literal\n";
         let parsed = plumb_syntax::parse(source);
         let result =
-            crate::apply_text_edits(source.into(), migrate_hash_sections(&parsed).unwrap())
+            plumb_edit::apply_text_edits(source.into(), migrate_hash_sections(&parsed).unwrap())
                 .unwrap();
         assert!(result.contains(" `| Caption"), "{result}");
         assert!(result.contains("  `table literal"), "{result}");
@@ -244,7 +233,7 @@ mod tests {
         let parsed = plumb_syntax::parse(source);
         assert!(parsed.is_valid(), "{:?}", parsed.diagnostics);
         let result =
-            crate::apply_text_edits(source.into(), migrate_hash_sections(&parsed).unwrap())
+            plumb_edit::apply_text_edits(source.into(), migrate_hash_sections(&parsed).unwrap())
                 .unwrap();
         for spelling in [
             "`\"{}\"",
@@ -265,7 +254,7 @@ mod tests {
         let source = "`# One\r\n\r\nBody\r\n\r\n`= title Document\r\n\r\n`## Two\r\n\r\nTail\r\n";
         let parsed = plumb_syntax::parse(source);
         let result =
-            crate::apply_text_edits(source.to_owned(), migrate_hash_sections(&parsed).unwrap())
+            plumb_edit::apply_text_edits(source.to_owned(), migrate_hash_sections(&parsed).unwrap())
                 .unwrap();
         assert!(result.starts_with("`= title Document\r\n"), "{result:?}");
         assert!(!result.replace("\r\n", "").contains('\n'));
@@ -277,7 +266,7 @@ mod tests {
     fn migration_is_explicit_and_rejects_invalid_source() {
         let source = "`# Generic\n";
         let parsed = plumb_syntax::parse(source);
-        assert!(crate::format(&parsed, crate::FormatScope::Document)
+        assert!(plumb_edit::format(&parsed, plumb_edit::FormatScope::Document)
             .unwrap()
             .is_empty());
         assert!(migrate_hash_sections(&parsed).unwrap().is_empty());
@@ -288,7 +277,7 @@ mod tests {
         let source = "`# One\n `@ one\n\nBody\n\n`## Two\n\n`rust\"\n `# literal\n\n`# End\n";
         let parsed = plumb_syntax::parse(source);
         let result =
-            crate::apply_text_edits(source.to_string(), migrate_hash_sections(&parsed).unwrap())
+            plumb_edit::apply_text_edits(source.to_string(), migrate_hash_sections(&parsed).unwrap())
                 .unwrap();
         let parsed = plumb_syntax::parse(&result);
         assert!(parsed.is_valid(), "{result}");

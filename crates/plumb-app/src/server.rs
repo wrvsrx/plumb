@@ -2585,7 +2585,7 @@ impl LanguageServer for ServerState {
         if code_action_kind_requested(params.context.only.as_deref(), &CodeActionKind::QUICKFIX) {
             if let Some(entry) = self.workspace.get(&path) {
                 let offset = position_to_offset(entry.parsed.source(), params.range.start);
-                let document_context = plumb_edit::root_declaration_region(entry.parsed.green(), Some(offset)).is_some();
+                let document_context = plumb_authoring::root_declaration_region(entry.parsed.green(), Some(offset)).is_some();
                 let focus = if document_context {
                     self.workspace.document_task(&path)
                 } else { entry.current.as_ref().and_then(|current| {
@@ -5242,6 +5242,6 @@ mod tests {
 
 // Document actions belong to root declarations, never to a child task's body.
 fn document_task_action_context(document: &plumb_syntax::GreenDocument, offset: usize) -> bool {
-    plumb_edit::root_declaration_region(document, Some(offset)).is_some()
-        || (offset == 0 && plumb_edit::root_declaration_region(document, None).is_none())
+    plumb_authoring::root_declaration_region(document, Some(offset)).is_some()
+        || (offset == 0 && plumb_authoring::root_declaration_region(document, None).is_none())
 }

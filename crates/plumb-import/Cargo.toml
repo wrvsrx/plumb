@@ -12,6 +12,7 @@ path = "src/lib.rs"
 pandoc_types.workspace = true
 plumb-syntax = { path = "../plumb-syntax" }
 plumb-edit = { path = "../plumb-edit" }
+plumb-authoring = { path = "../plumb-authoring" }
 plumb-semantics = { path = "../plumb-semantics" }
 serde_json.workspace = true
 

@@ -91,12 +91,12 @@ fn format_source_edits(
 ) -> Result<(String, Vec<plumb_edit::TextEdit>), String> {
     let parsed = plumb_syntax::parse(source);
     if canonical {
-        let edits = plumb_edit::canonicalize_structure_markers(&parsed)
+        let edits = plumb_authoring::canonicalize_structure_markers(&parsed)
             .map_err(|_| format!("{name} has syntax errors"))?;
         return Ok((parsed.source, edits));
     }
     if migrate {
-        let edits = plumb_edit::migrate_hash_sections(&parsed)
+        let edits = plumb_authoring::migrate_hash_sections(&parsed)
             .map_err(|_| format!("{name} has syntax errors"))?;
         return Ok((parsed.source, edits));
     }
