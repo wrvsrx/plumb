@@ -150,7 +150,7 @@
   相同 shape并返回 document-absolute edits，不得为该 code action materialize完整 ParsedDocument。
 
  owned alignment helpers 对 OwnedBlock siblings 执行相同列计算，供调用方在 declaration transaction 中对受影响
-  run 预先对齐；是否调用由 plumb-authoring 的 align_properties 选项决定，结果与 Align arguments 相同。
+  run 预先对齐；是否调用由 plumb-authoring 的 property_alignment 选项决定，结果与 Align arguments 相同。
 
  formatter 不修改 existing direct SpaceRun，因此 alignment 无需 formatter-side run detection 即为 fixed point；
   formatter 也不主动对齐 ordinary source。table compact rows 因每个 direct positional element是 cell，alignment

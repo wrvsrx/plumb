@@ -32,11 +32,11 @@
 
  `# 4.2 Property alignment option
 
-  DeclarationEditOptions 的 align_properties 默认开启。开启时，transaction 结束后对每个受 property 变化影响的 direct property run 按 FirstRest 重新对齐：新增、替换或删除的 property 所在 run；删除时为紧随删除位置的行所在 run，该行不可对齐时为删除位置之前一行所在 run。run 是同一 owner 下相邻（只隔空行）、单行 leaf、不含 inline declaration member 且 column 数相同的 `"=" children；正文 block、facet、id、child-bearing property 与多行 property 断开 run。对齐后显示宽度变化的已有行作为 replace 投影，只改 key 与 value 之间的 SpaceRun；删除最长 key 时 padding 同样缩短。只有 id/facet 变化时不对齐任何 run。根层、green block 与 OwnedBlock 的对齐结果相同，并且与 Align arguments code action 的结果一致（对齐后的 run 再执行 Align arguments 为 zero edits）。
+  DeclarationEditOptions 的 property_alignment 有 always、preserve（默认）、never 三种模式。always 模式下，transaction 结束后对每个受 property 变化影响的 direct property run 按 FirstRest 重新对齐：新增、替换或删除的 property 所在 run；删除时为紧随删除位置的行所在 run，该行不可对齐时为删除位置之前一行所在 run。run 是同一 owner 下相邻（只隔空行）、单行 leaf、不含 inline declaration member 且 column 数相同的 `"=" children；正文 block、facet、id、child-bearing property 与多行 property 断开 run。对齐后显示宽度变化的已有行作为 replace 投影，只改 key 与 value 之间的 SpaceRun；删除最长 key 时 padding 同样缩短。只有 id/facet 变化时不对齐任何 run。根层、green block 与 OwnedBlock 的对齐结果相同，并且与 Align arguments code action 的结果一致（对齐后的 run 再执行 Align arguments 为 zero edits）。
 
-  关闭时不改变任何已有行的 SpaceRun；新写入的 property 使用一个 ASCII space 分隔 key 与 value。全新构造的 owner（新 task、新 event、Insert document metadata）同样遵守该选项：开启时新 declarations 的 property run 对齐，关闭时使用单空格。显式 Align arguments code action 与 formatter 不受该选项影响。
+  preserve 在编辑前检查各组的 value 起始显示列。单行组总算已对齐；多行组当且仅当各行起始列相同才算已对齐，包括等长 key 只用单空格的组。编辑后的受影响组若包含原已对齐组的行，或完全由新写入的行构成且没有源自原属性组，则重新对齐。由原组分裂出的组继承其状态，包括把标量改成带 children 的属性后形成的两侧组；合并时任一原组已对齐即对齐。全新构造的 owner（新 task、新 event、Insert document metadata）也对齐。never 与 preserve 下未对齐的组不改未编辑行的 SpaceRun，新写入的 property 使用一个 ASCII space 分隔 key 与 value。显式 Align arguments code action 与 formatter 不受该选项影响。
 
-  workspace 从 resolved root 的 .plumb/config.toml 的 editing.align-properties（boolean，默认 true）读取该选项，`"--config editing.align-properties=false" 可覆盖。选项只影响按需生成的编辑提案，不是 semantic input：修改配置不使 document snapshot、derived state 或 persistent index 失效。编辑工作量受目标 owner 的 direct children 与受影响 run 的行数约束，不扫描 workspace；根层仍只遍历根层声明。LSP 对每个 workspace root 使用该 root 的配置，并在 config watcher 或 workspace/didChangeConfiguration 后重新读取；CLI 与 Web 写入同样读取 workspace root 配置。
+  workspace 从 resolved root 的 .plumb/config.toml 的 editing.property-alignment（TOML 字符串，默认 preserve）读取该选项，命令行 --config 可覆盖。选项只影响按需生成的编辑提案，不是 semantic input：修改配置不使 document snapshot、derived state 或 persistent index 失效。编辑工作量受目标 owner 的 direct children 与受影响 run 的行数约束，不扫描 workspace；根层仍只遍历根层声明。LSP 对每个 workspace root 使用该 root 的配置，并在 config watcher 或 workspace/didChangeConfiguration 后重新读取；CLI 与 Web 写入同样读取 workspace root 配置。
 
 `# 5. Explicit id target
 
