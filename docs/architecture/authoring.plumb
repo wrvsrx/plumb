@@ -18,7 +18,25 @@
 
 `# 4. Alignment mapping
 
- Align arguments 与 property 插入使用的列切分由本层选择：`"=" owner 使用 FirstRest（key 一列，value 一列），含 inline `"@"、`"+"、`"=" member 的行不参与对齐，其他 marker 使用 Elements。owned property 增删后对受影响的 direct property run 重新对齐，非 property 的 declaration 变化不触发对齐。
+ Align arguments 与 property 插入使用的列切分由本层选择：`"=" owner 使用 FirstRest（key 一列，value 一列），含 inline `"@"、`"+"、`"=" member 的行不参与对齐，其他 marker 使用 Elements。
+
+ `# 4.1 Unified declaration transaction
+
+  所有 id、facet 与 property 的写入使用同一 declaration transaction：DeclarationEdit 为 SetId、RemoveId、SetFacet、SetProperty、RemoveProperty 与 AppendPropertyItem。owner 为三种之一：内存中的 OwnedBlock、green revision 中完整 parsed block range，或 document 根层（可带 cursor 选择根层区域，见 6.1）。三种 owner 使用相同的匹配、值形态与 authoring order 规则，只在 source 投影方式上不同：OwnedBlock 直接修改 owned children；green block 与根层把结果交给 plumb-edit owner child transaction，只为变化的 direct children 产生不重叠 edits。workspace 不再直接调用逐项 insert/set/remove/retain 原语。
+
+  `- SetProperty 按 key 匹配 leaf 与 child-bearing property：没有匹配时在 rank slot 插入；一个匹配且值不同则原位替换，值相等是 no-op；多个同 key 匹配或已有值无法表示为 scalar/list/sequence 时失败，不丢弃其 children。
+  `- RemoveProperty 删除全部同 key property，不存在时为 no-op。
+  `- AppendPropertyItem 对 absent property 插入 scalar，对 scalar 升级为两项 list，对 list 或 sequence 追加一项；无法解码或重复的 property 失败。
+  `- SetFacet present 时不存在才插入，absent 时删除全部同名 facet；SetId 不存在时插入、不同则原位替换；RemoveId 删除 direct leaf id。根层没有 id，SetId/RemoveId 对根层失败。
+  `- 同一 transaction 中多个新 declarations 若落在同一 slot，按 rank 稳定排序。已有 declarations 只原位替换或删除，不移动。
+
+ `# 4.2 Property alignment option
+
+  DeclarationEditOptions 的 align_properties 默认开启。开启时，transaction 结束后对每个受 property 变化影响的 direct property run 按 FirstRest 重新对齐：新增、替换或删除的 property 所在 run；删除时为紧随删除位置的行所在 run，该行不可对齐时为删除位置之前一行所在 run。run 是同一 owner 下相邻（只隔空行）、单行 leaf、不含 inline declaration member 且 column 数相同的 `"=" children；正文 block、facet、id、child-bearing property 与多行 property 断开 run。对齐后显示宽度变化的已有行作为 replace 投影，只改 key 与 value 之间的 SpaceRun；删除最长 key 时 padding 同样缩短。只有 id/facet 变化时不对齐任何 run。根层、green block 与 OwnedBlock 的对齐结果相同，并且与 Align arguments code action 的结果一致（对齐后的 run 再执行 Align arguments 为 zero edits）。
+
+  关闭时不改变任何已有行的 SpaceRun；新写入的 property 使用一个 ASCII space 分隔 key 与 value。全新构造的 owner（新 task、新 event、Insert document metadata）同样遵守该选项：开启时新 declarations 的 property run 对齐，关闭时使用单空格。显式 Align arguments code action 与 formatter 不受该选项影响。
+
+  workspace 从 resolved root 的 .plumb/config.toml 的 editing.align-properties（boolean，默认 true）读取该选项，`"--config editing.align-properties=false" 可覆盖。选项只影响按需生成的编辑提案，不是 semantic input：修改配置不使 document snapshot、derived state 或 persistent index 失效。编辑工作量受目标 owner 的 direct children 与受影响 run 的行数约束，不扫描 workspace；根层仍只遍历根层声明。LSP 对每个 workspace root 使用该 root 的配置，并在 config watcher 或 workspace/didChangeConfiguration 后重新读取；CLI 与 Web 写入同样读取 workspace root 配置。
 
 `# 5. Explicit id target
 
@@ -36,7 +54,7 @@
 
  `# 6.1 Root declaration transaction
 
-  edit_green_root_declarations 接受同一 valid GreenDocument 与 ordered SetProperty/RemoveProperty/SetFacet intents。它只 ownership 根层声明，不 ownership 正文或伪造容器。相同 property value 与已存在 facet 的设置是 no-op；重复同 key property 的设置失败，显式 removal 删除全部匹配声明。child-bearing property 以完整 head 为 key，不将未知多词 key 误认为 task field。
+  根层 transaction 是 4.1 declaration transaction 的 document owner，接受同一 valid GreenDocument 与 ordered declaration intents。它只 ownership 根层声明，不 ownership 正文或伪造容器。相同 property value 与已存在 facet 的设置是 no-op；重复同 key property 的设置失败，显式 removal 删除全部匹配声明。child-bearing property 以完整 head 为 key，不将未知多词 key 误认为 task field。
 
   transaction 在原位置替换已有声明，在根层插入新声明；根层 facet removal 不匹配 nested facets。同一 source position 的 insertion 与 replacement 合并为一个 edit。返回 edits 按 source order 排列且不重叠，并以 next green revision 验证 batch syntax validity。未修改的 body、opaque declarations、focus history 和 line ending 保持原样；任何失败不返回部分编辑。green_root_declaration 提供同一 revision 上的 scalar/list property 查询，拒绝 ambiguous duplicate key。
 
@@ -46,7 +64,7 @@
 
   条目任务的 create/move 若显式选择 Document task 为 parent，shared editing 将其映射到文档根层插入位置；不构造整文件列表 wrapper。文档任务本身不能作为 after sibling。
 
-  根层声明按连续 properties 组及紧随的 facets 组划分区域；空行不打断组，正文打断区域，facet 后的 property 开始下一区域。光标落在声明或子结构内时选择所属区域，空白行不匹配。新增声明以第 3 节的根层 rank 交给 plumb-edit child slot policy，在本区域内定位：新增 property 插入在区域首个 facet 前，新增 facet 追加在区域末尾。已有字段全局原位更新，不搬动或合并区域，不重排已有声明，也不重新渲染区域内既有声明。
+  根层声明按连续 properties 组及紧随的 facets 组划分区域；空行不打断组，正文打断区域，facet 后的 property 开始下一区域。光标落在声明或子结构内时选择所属区域，空白行不匹配。新增声明以第 3 节的根层 rank 交给 plumb-edit child slot policy，在本区域内定位：新增 property 插入在区域首个 facet 前，新增 facet 追加在区域末尾。已有字段全局原位更新，不搬动或合并区域，不重排已有声明；除 4.2 的 property 对齐外，不重新渲染区域内既有声明。
    无光标时选择文件开头的第一区域；开头没有声明时创建区域。无 metadata 的文件允许在 offset 0 创建区域。LSP 将 cursor byte offset 传入共享编辑层，CLI/Web 使用默认区域。插入的分隔与缩进由 plumb-edit 决定并保持 formatter fixed point，区域外源码保留，支持 LF/CRLF。
 
   Event authoring 接受 start 存在而 end 缺省的开放区间，使用 compact START-- 并写入 date/timezone；更新 end 后变成闭区间，移除 end 恢复开放区间。at 与 start/end 互斥。已有 shorthand conversion 的下一 sibling end 推断规则不变，不能把 source event 的开放区间解析与快捷转换混为一谈。

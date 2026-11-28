@@ -113,6 +113,10 @@
   给出（official metadata 区域规则见 authoring.plumb）。已有 child 原位替换或删除；同一 source position 的
   insertion 与 replacement 合并为一个 edit。返回 edits 按 source order 排列且不重叠，并以 next green revision
   验证 batch syntax validity；任何失败不返回部分编辑，不 materialize revision-wide compatibility tree。
+  parsed owner 的 transaction 在 owning shard 内执行：slot 计算覆盖 owner 的全部 remaining direct children（含
+  未列入 ranking markers 的 children），只渲染被替换或新增的 children，删除消费该 child 的行与一个前置 blank
+  separator。plumb-edit 不决定是否对齐；调用方需要对齐时在 owned replacement/insertion 中给出已对齐的 SpaceRun
+  （见 Alignment 与 authoring.plumb）。
 
  当一次 domain mutation需要在同一 root subtree中对应多个semantic records时，plumb-edit接受root与有序absolute
   complete target ranges，一次 ownership后返回与输入同序的 owned-tree index paths。所有 target必须位于root owning
@@ -144,6 +148,9 @@
   padding。只改 separator spaces，不改 content、groups、verbatim、marker、indentation 或 line ending；对已对齐 run
   再次执行必须返回 zero edits。green入口在 nested run只读取 cursor owning shard；top-level run跨相邻 shards计算
   相同 shape并返回 document-absolute edits，不得为该 code action materialize完整 ParsedDocument。
+
+ owned alignment helpers 对 OwnedBlock siblings 执行相同列计算，供调用方在 declaration transaction 中对受影响
+  run 预先对齐；是否调用由 plumb-authoring 的 align_properties 选项决定，结果与 Align arguments 相同。
 
  formatter 不修改 existing direct SpaceRun，因此 alignment 无需 formatter-side run detection 即为 fixed point；
   formatter 也不主动对齐 ordinary source。table compact rows 因每个 direct positional element是 cell，alignment
