@@ -1,9 +1,11 @@
 mod children;
 pub use children::{
-    append_green_last_child, append_owned_last_child, edit_green_root_children,
-    green_owner_children, green_root_children, green_root_markers, insert_green_child,
+    append_green_last_child, append_owned_last_child, edit_green_owner_children,
+    edit_green_root_children, green_owner_child_entries, green_owner_children,
+    green_root_child_entries, green_root_children, green_root_markers, insert_green_child,
     insert_owned_child, owned_children, ranked_child_slot, remove_green_child, remove_owned_child,
-    replace_green_child, replace_owned_child, ChildRanking, GreenChild, RootChildEdit,
+    replace_green_child, replace_owned_child, ChildEdit, ChildRanking, GreenChild, GreenChildEntry,
+    RootChildEdit,
 };
 
 use std::{collections::HashMap, ops::Range};
@@ -2106,12 +2108,25 @@ pub fn align_owned_run_near(
 
 /// Align the maximal run of eligible siblings with equal columns around `index`.
 pub fn align_owned_run_at(blocks: &mut [OwnedBlock], index: usize, policy: OwnedAlignmentPolicy<'_>) {
-    let Some(argument_count) = blocks
-        .get(index)
-        .and_then(|block| owned_alignment_columns(block, policy))
-    else {
+    let Some((run, argument_count)) = owned_alignment_run(blocks, index, policy) else {
         return;
     };
+    if run.len() >= 2 {
+        align_owned_blocks(&mut blocks[run], argument_count);
+    }
+}
+
+/// The maximal run of adjacent eligible siblings with equal columns around
+/// `index` and its column count, or `None` when the block there is not
+/// eligible. A run may contain a single block.
+pub fn owned_alignment_run(
+    blocks: &[OwnedBlock],
+    index: usize,
+    policy: OwnedAlignmentPolicy<'_>,
+) -> Option<(Range<usize>, usize)> {
+    let argument_count = blocks
+        .get(index)
+        .and_then(|block| owned_alignment_columns(block, policy))?;
     let same = |block: &OwnedBlock| owned_alignment_columns(block, policy) == Some(argument_count);
     let start = (0..index)
         .rev()
@@ -2122,9 +2137,7 @@ pub fn align_owned_run_at(blocks: &mut [OwnedBlock], index: usize, policy: Owned
         .take_while(|candidate| same(&blocks[*candidate]))
         .last()
         .map_or(index + 1, |candidate| candidate + 1);
-    if end - start >= 2 {
-        align_owned_blocks(&mut blocks[start..end], argument_count);
-    }
+    Some((start..end, argument_count))
 }
 
 /// Align the positional arguments of parsed blocks into `argument_count`
@@ -2943,5 +2956,45 @@ mod child_order_tests {
             apply_text_edits(source.into(), edits).unwrap(),
             "`a new\n`a two\n\n`b tail\n\nBody\n"
         );
+    }
+
+    #[test]
+    fn owner_child_transaction_renders_only_changed_children() {
+        for newline in ["\n", "\r\n"] {
+            let source = "Prelude\n\n`x Owner\n\n `a one\n `b   keep\n `b drop\n\n Body  spacing\n"
+                .replace('\n', newline);
+            let document = GreenDocument::parse(&source);
+            let owner = green_root_children(&document, &["x"]).unwrap().remove(0).range;
+            let children = green_owner_child_entries(&document, owner.clone(), &["a", "b"]).unwrap();
+            assert_eq!(children.len(), 4);
+            assert!(children[3].block.is_none());
+            let edits = edit_green_owner_children(
+                &document,
+                owner.clone(),
+                &[
+                    ChildEdit::Replace { range: children[0].range.clone(), block: OwnedBlock::marked("a", "new") },
+                    ChildEdit::Remove(children[2].range.clone()),
+                    ChildEdit::Insert(OwnedBlock::marked("b", "tail")),
+                    ChildEdit::Insert(OwnedBlock::marked("a", "two")),
+                ],
+                ranking(),
+            )
+            .unwrap();
+            assert!(edits.windows(2).all(|pair| pair[0].range.end < pair[1].range.start));
+            assert_eq!(
+                apply_text_edits(source.clone(), edits).unwrap(),
+                "Prelude\n\n`x Owner\n\n `a new\n `a two\n `b   keep\n `b tail\n\n Body  spacing\n"
+                    .replace('\n', newline)
+            );
+            assert_eq!(
+                edit_green_owner_children(
+                    &document,
+                    owner,
+                    &[ChildEdit::Remove(children[0].range.clone()), ChildEdit::Remove(children[0].range.clone())],
+                    ranking(),
+                ),
+                Err(EditError::OverlappingEdits)
+            );
+        }
     }
 }

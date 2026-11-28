@@ -20,7 +20,8 @@ impl ChildRanking<'_> {
         marker.is_some_and(|marker| self.markers.contains(&marker))
     }
 
-    pub(crate) fn rank_owned(&self, block: &OwnedBlock) -> Option<u8> {
+    /// The rank of `block`, or `None` when its marker is not listed.
+    pub fn rank_owned(&self, block: &OwnedBlock) -> Option<u8> {
         let marker = match block {
             OwnedBlock::Parsed { marker, .. } | OwnedBlock::Verbatim { marker, .. } => {
                 marker.as_deref()
@@ -348,6 +349,14 @@ fn first_child_edit(
     owner: &ParsedBlock,
     child: &OwnedBlock,
 ) -> Result<TextEdit, EditError> {
+    first_children_edit(parsed, owner, std::slice::from_ref(child))
+}
+
+fn first_children_edit(
+    parsed: &ParsedDocument,
+    owner: &ParsedBlock,
+    blocks: &[OwnedBlock],
+) -> Result<TextEdit, EditError> {
     let source = &parsed.source;
     let newline = line_ending(source);
     let owner_line_start = source[..owner.range.start]
@@ -361,7 +370,7 @@ fn first_child_edit(
         let start = first.range().start;
         let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
         if line_start != owner_line_start {
-            let text = children_before_text(source, start, first, std::slice::from_ref(child))?;
+            let text = children_before_text(source, start, first, blocks)?;
             return TextEdit::replace(parsed, start..start, text);
         }
     }
@@ -371,7 +380,7 @@ fn first_child_edit(
         (_, false) => owner.content.range.end,
     };
     let indent = " ".repeat(owner_indent.len() + 1);
-    let rendered = format_owned_blocks(std::slice::from_ref(child), newline)?;
+    let rendered = format_owned_blocks(blocks, newline)?;
     let body = indent_fragment(&rendered, &indent, newline);
     let mut text = String::from(newline);
     if !owner.content.items.is_empty() {
@@ -539,9 +548,189 @@ pub fn green_root_children(
     Ok(result)
 }
 
-/// One change in a document root child transaction.
+/// A direct child with its absolute range. Only children whose marker is
+/// listed are owned; other children are opaque siblings.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RootChildEdit {
+pub struct GreenChildEntry {
+    pub range: Range<usize>,
+    pub block: Option<OwnedBlock>,
+}
+
+/// All direct children of a green parsed owner in source order.
+pub fn green_owner_child_entries(
+    document: &GreenDocument,
+    owner: Range<usize>,
+    markers: &[&str],
+) -> Result<Vec<GreenChildEntry>, EditError> {
+    let (parsed, local, offset) = green_block_target(document, &owner)?;
+    let owner =
+        parsed_block_with_range(&parsed.syntax.blocks, &local).ok_or(EditError::InvalidRange)?;
+    Ok(owner
+        .children
+        .iter()
+        .map(|child| GreenChildEntry {
+            range: child.range().start + offset..child.range().end + offset,
+            block: listed_marker(child, markers)
+                .then(|| OwnedBlock::from_syntax(&parsed.source, child)),
+        })
+        .collect())
+}
+
+/// All top-level blocks of a valid green revision in source order; listed
+/// parsed blocks are owned.
+pub fn green_root_child_entries(
+    document: &GreenDocument,
+    markers: &[&str],
+) -> Result<Vec<GreenChildEntry>, EditError> {
+    if !document.is_valid() {
+        return Err(EditError::GeneratedInvalid);
+    }
+    let mut result = Vec::new();
+    for shard in document.shards() {
+        let parsed = shard.shard().parsed();
+        for block in &parsed.syntax.blocks {
+            result.push(GreenChildEntry {
+                range: block.range().start + shard.offset()..block.range().end + shard.offset(),
+                block: (matches!(block, Block::Parsed(_)) && listed_marker(block, markers))
+                    .then(|| OwnedBlock::from_syntax(&parsed.source, block)),
+            });
+        }
+    }
+    Ok(result)
+}
+
+/// Apply an owner child transaction to the direct children of one parsed
+/// owner in a valid green revision.
+///
+/// Replacements and removals address complete direct children by absolute
+/// range. New children are placed by `ranking` among all remaining direct
+/// children (listed or not); several new children in one slot are stably
+/// sorted by rank. Only replaced and inserted children are rendered; removal
+/// consumes the child's lines and one preceding blank separator. Edits are
+/// returned in source order without overlap and validated as one batch.
+pub fn edit_green_owner_children(
+    document: &GreenDocument,
+    owner: Range<usize>,
+    changes: &[ChildEdit],
+    ranking: ChildRanking<'_>,
+) -> Result<Vec<TextEdit>, EditError> {
+    if !document.is_valid() {
+        return Err(EditError::GeneratedInvalid);
+    }
+    let (parsed, local, offset) = green_block_target(document, &owner)?;
+    let owner_block =
+        parsed_block_with_range(&parsed.syntax.blocks, &local).ok_or(EditError::InvalidRange)?;
+    let source = &parsed.source;
+    let children = &owner_block.children;
+    // Per syntax child: removed, replacement.
+    let mut removed = vec![false; children.len()];
+    let mut replaced: Vec<Option<OwnedBlock>> = vec![None; children.len()];
+    let mut edits = Vec::new();
+    let mut additions = Vec::new();
+    let local_index = |range: &Range<usize>| -> Result<usize, EditError> {
+        let start = range.start.checked_sub(offset).ok_or(EditError::InvalidRange)?;
+        let end = range.end.checked_sub(offset).ok_or(EditError::InvalidRange)?;
+        children
+            .iter()
+            .position(|child| *child.range() == (start..end))
+            .ok_or(EditError::InvalidRange)
+    };
+    for change in changes {
+        match change {
+            ChildEdit::Insert(block) => additions.push(block.clone()),
+            ChildEdit::Replace { range, block } => {
+                let index = local_index(range)?;
+                if removed[index] || replaced[index].is_some() {
+                    return Err(EditError::OverlappingEdits);
+                }
+                edits.push(replace_owned_block(parsed, children[index].range().clone(), block)?);
+                replaced[index] = Some(block.clone());
+            }
+            ChildEdit::Remove(range) => {
+                let index = local_index(range)?;
+                if removed[index] || replaced[index].is_some() {
+                    return Err(EditError::OverlappingEdits);
+                }
+                edits.push(child_removal_edit(parsed, children[index].range())?);
+                removed[index] = true;
+            }
+        }
+    }
+    let remaining = (0..children.len())
+        .filter(|index| !removed[*index])
+        .collect::<Vec<_>>();
+    let ranks = remaining
+        .iter()
+        .map(|index| match &replaced[*index] {
+            Some(block) => ranking.rank_owned(block),
+            None => ranking.rank_syntax(source, &children[*index]),
+        })
+        .collect::<Vec<_>>();
+    let mut slots: Vec<(ChildSlot, Vec<OwnedBlock>)> = Vec::new();
+    for block in additions {
+        let rank = ranking.rank_owned(&block).ok_or(EditError::GeneratedInvalid)?;
+        let slot = child_slot(ranks.iter().copied(), rank);
+        match slots.iter_mut().find(|(existing, _)| *existing == slot) {
+            Some((_, blocks)) => blocks.push(block),
+            None => slots.push((slot, vec![block])),
+        }
+    }
+    for (slot, mut blocks) in slots {
+        blocks.sort_by_key(|block| ranking.rank_owned(block));
+        edits.push(match slot {
+            ChildSlot::After(index) => {
+                let child = &children[remaining[index]];
+                let anchor = replaced[remaining[index]]
+                    .clone()
+                    .unwrap_or_else(|| OwnedBlock::from_syntax(source, child));
+                let text = children_after_text(source, child.range(), &anchor, &blocks)?;
+                TextEdit::replace(parsed, child.range().end..child.range().end, text)?
+            }
+            ChildSlot::Before(index) => {
+                let child = &children[remaining[index]];
+                let start = child.range().start;
+                let text = children_before_text(source, start, child, &blocks)?;
+                TextEdit::replace(parsed, start..start, text)?
+            }
+            ChildSlot::Head => match remaining.first() {
+                Some(0) => first_children_edit(parsed, owner_block, &blocks)?,
+                Some(first) => {
+                    let child = &children[*first];
+                    let start = child.range().start;
+                    let text = children_before_text(source, start, child, &blocks)?;
+                    TextEdit::replace(parsed, start..start, text)?
+                }
+                None if children.is_empty() => first_children_edit(parsed, owner_block, &blocks)?,
+                None => {
+                    // Every child is removed: insert directly after the head.
+                    let empty = ParsedBlock {
+                        children: Vec::new(),
+                        ..owner_block.clone()
+                    };
+                    first_children_edit(parsed, &empty, &blocks)?
+                }
+            },
+        });
+    }
+    let edits = merge_touching_insertions(edits);
+    if !edits.is_empty() {
+        let edited = apply_text_edits(source.clone(), edits.clone())?;
+        if !plumb_syntax::parse(edited).is_valid() {
+            return Err(EditError::GeneratedInvalid);
+        }
+    }
+    edits
+        .into_iter()
+        .map(|edit| rebase_edit(edit, offset))
+        .collect()
+}
+
+/// Former name of [`ChildEdit`] for document root transactions.
+pub type RootChildEdit = ChildEdit;
+
+/// One change in an owner child transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildEdit {
     /// Replace the complete top-level block at `range`.
     Replace { range: Range<usize>, block: OwnedBlock },
     /// Remove the complete top-level block at `range`.
@@ -560,7 +749,7 @@ pub enum RootChildEdit {
 pub fn edit_green_root_children(
     document: &GreenDocument,
     region: Range<usize>,
-    changes: &[RootChildEdit],
+    changes: &[ChildEdit],
     ranking: ChildRanking<'_>,
 ) -> Result<Vec<TextEdit>, EditError> {
     let source = document.source();
@@ -587,15 +776,15 @@ pub fn edit_green_root_children(
                 .ok_or(EditError::InvalidRange)
         }
         match change {
-            RootChildEdit::Insert(block) => additions.push(block.clone()),
-            RootChildEdit::Replace { range, block } => {
+            ChildEdit::Insert(block) => additions.push(block.clone()),
+            ChildEdit::Replace { range, block } => {
                 let entry = entry(&mut current, range)?;
                 let edit = replace_green_block(document, range.clone(), block)?;
                 entry.2 = edit.new_text.ends_with(newline);
                 entry.1 = Some(block.clone());
                 edits.push(edit);
             }
-            RootChildEdit::Remove(range) => {
+            ChildEdit::Remove(range) => {
                 let entry = entry(&mut current, range)?;
                 entry.1 = None;
                 edits.push(TextEdit::replace_source(source, range.clone(), "")?);
