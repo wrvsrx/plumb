@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureTaskContext, reconcileTaskContext, queryTaskContext, taskQueryScope, taskSelectionRequest } from './task-context.js';
+import { captureTaskContext, reconcileTaskContext, taskQueryScope, taskSelectionRequest } from './task-context.js';
 import { taskListItems } from './task-tree.js';
 
 const task = (key, extra = {}) => ({ key, path: 'a.plumb', documentId: 'a', locator: { kind: 'id', id: key }, revision: '1', ...extra });
 const folds = () => ({ documents: new Set(), tasks: new Set(), expandedGroups: new Set() });
-const capture = (tasks, selected, collapsed = folds()) => captureTaskContext(tasks, selected, collapsed);
+// These interaction fixtures model a user who already opened the root group.
+const capture = (tasks, selected, collapsed = folds()) => {
+  collapsed.expandedGroups.add(JSON.stringify(['files']));
+  return captureTaskContext(tasks, selected, collapsed);
+};
 
 test('external recur insertion without an explicit handoff uses ordinary selection fallback', () => {
   const old = [task('a'), task('recur'), task('c')];
@@ -53,34 +57,10 @@ test('offset identity cannot select or collapse a different node after source ch
   assert.equal(mapped.collapsed.tasks.has('offset'), false);
 });
 
-const request = { query: '', presets: ['ready'], filters: [], sort: ['priority'], limit: 100 };
-const snapshot = { revision: 1, tasks: Array.from({ length: 250 }, (_, i) => task(String(i))), nextCursor: 'old' };
-test('refresh retains loaded extent and document identities in one query', async () => {
-  await queryTaskContext(request, snapshot, false, async (query) => {
-    assert.equal(query.limit, 250); assert.equal(query.cursor, null);
-    assert.deepEqual(query.retainedDocuments, ['a']); return {};
-  });
+test('sort retains the current viewport scope, but changing the query does not', () => {
+  const request = { query: '', presets: ['ready'], filters: [], sort: ['priority'] };
   assert.equal(taskQueryScope(request), taskQueryScope({ ...request, sort: ['due'] }));
   assert.notEqual(taskQueryScope(request), taskQueryScope({ ...request, query: 'new' }));
-});
-
-test('stale cursor rebuilds retained prefix plus one page without mixed revisions', async () => {
-  for (const fail of [true, false]) {
-    const calls = [];
-    const result = await queryTaskContext(request, snapshot, true, async (query) => {
-      calls.push(query);
-      if (calls.length === 1 && fail) throw Object.assign(new Error('stale'), { source: 'cursor' });
-      return { tasks: { revision: 2, tasks: [task('fresh')] } };
-    });
-    assert.equal(calls.length, 2); assert.equal(calls[1].limit, 350);
-    assert.equal(result.tasks.tasks.length, 1);
-  }
-});
-
-test('valid continuation appends once and non-cursor errors remain errors', async () => {
-  const result = await queryTaskContext(request, snapshot, true, async () => ({ tasks: { revision: 1, tasks: [task('next')] } }));
-  assert.equal(result.tasks.tasks.length, 251);
-  await assert.rejects(queryTaskContext(request, snapshot, true, async () => { throw new Error('offline'); }), /offline/);
 });
 
 test('filtering stable nodes out and back in preserves manual subtree folding', () => {
@@ -90,20 +70,6 @@ test('filtering stable nodes out and back in preserves manual subtree folding', 
   const restored = reconcileTaskContext(capture([], null, empty.collapsed), tasks);
   assert.equal(restored.collapsed.tasks.has('parent'), true);
   assert.deepEqual(taskListItems(tasks, restored.collapsed).filter((item) => item.kind === 'task').map((item) => item.task.key), ['parent']);
-});
-
-test('continuation uses the limit bound into the refreshed cursor signature', async () => {
-  const refreshed = await queryTaskContext(request, snapshot, false, async (query) => ({
-    tasks: { ...snapshot, nextCursor: String(query.limit) },
-  }));
-  let calls = 0;
-  const next = await queryTaskContext(request, refreshed.tasks, true, async (query) => {
-    calls++;
-    assert.equal(String(query.limit), query.cursor);
-    return { tasks: { revision: 1, tasks: [task('next')] } };
-  });
-  assert.equal(calls, 1);
-  assert.equal(next.tasks.tasks.length, 251);
 });
 
 test('viewport context stays with neighbors when focus or priority moves selection', async () => {
@@ -162,7 +128,7 @@ test('selection survives filtering independently of the result tree and manual f
 });
 
 
-test('recurring successor outside the page becomes selection without entering the tree', () => {
+test('recurring successor outside the filter becomes selection without entering the tree', () => {
   const original = task('old');
   const neighbor = task('neighbor');
   const successor = task('new', { revision: '2', state: 'waiting' });

@@ -27,8 +27,8 @@ export function taskChildCounts(tasks) {
   return counts;
 }
 
-// Build a presentation forest from the already filtered, ordered server page.
-// Each page retains complete filtered documents. The server supplies real owner
+// Build a presentation forest from the complete filtered, ordered results.
+// The server supplies real owner
 // identities and labels: context rows never invent tasks or matching results.
 function taskForest(tasks) {
   const documents = new Map();
@@ -98,7 +98,12 @@ function taskForest(tasks) {
   }
   for (const node of ordered.reverse()) {
     const parent = parents.get(node);
-    if (parent) { parent.total += node.total; parent.focusedCount += node.focusedCount; }
+    if (parent) {
+      parent.total += node.total;
+      parent.focusedCount += node.focusedCount;
+      // Structural context is transparent to the task's direct-child count.
+      parent.taskChildCount = (parent.taskChildCount || 0) + (node.task ? 1 : node.taskChildCount || 0);
+    }
   }
   return { documents: [...documents.values()], nodes, parents };
 }
@@ -108,10 +113,13 @@ function groupKey(parent) {
   return JSON.stringify(parent.task ? ['task', parent.task.key] : parent.kind === 'context' ? ['context', parent.key] : ['document', parent.path]);
 }
 const FILES_GROUP = JSON.stringify(['files']);
+// Query result arrays are immutable snapshots; obsolete trees can be collected.
+const displayTrees = new WeakMap();
 
 // Transform the presentation tree before flattening. Groups are real display
 // parents; source task parentKey/depth never changes.
 export function taskDisplayTree(tasks) {
+  if (displayTrees.has(tasks)) return displayTrees.get(tasks);
   const forest = taskForest(tasks);
   // A document task owns the file's tree; it replaces the virtual file row.
   const documents = forest.documents.map((document) => (
@@ -132,7 +140,7 @@ export function taskDisplayTree(tasks) {
     }
     pending.push(...node.children);
   }
-  if (!documents.some((node) => node.focusedCount > 0)) return documents;
+  // The virtual root follows the same grouping rule even with zero focused tasks.
   const root = { children: documents };
   const work = [root];
   while (work.length) {
@@ -147,6 +155,7 @@ export function taskDisplayTree(tasks) {
     });
     work.push(...focused);
   }
+  displayTrees.set(tasks, root.children);
   return root.children;
 }
 
@@ -175,13 +184,7 @@ export function taskListItems(tasks, collapsed = {}) {
       };
       items.push(documentRow);
     } else {
-      let childCount = 0;
-      const descendants = [...node.children];
-      while (descendants.length) {
-        const child = descendants.pop();
-        if (child.task) childCount += 1;
-        else descendants.push(...child.children);
-      }
+      const childCount = node.taskChildCount || 0;
       folded = childCount > 0 && keySet(collapsed.tasks).has(node.task.key);
       const hiddenCount = folded ? node.total - 1 : 0;
       if (documentRow) documentRow.hidden += hiddenCount;
@@ -219,7 +222,6 @@ export function revealTasks(collapsed, tasks, targets) {
   if (!targets.length) return false;
   const forest = taskForest(tasks);
   const documents = new Map(forest.documents.map((node) => [node.path, node]));
-  const grouped = forest.documents.some((document) => document.focusedCount > 0);
   const collapsedDocuments = keySet(collapsed.documents);
   const collapsedTasks = keySet(collapsed.tasks);
   const expanded = collapsed.expandedGroups ||= new Set();
@@ -236,7 +238,7 @@ export function revealTasks(collapsed, tasks, targets) {
       if (ancestor.kind === 'context' && keySet(collapsed.contexts).delete(ancestor.key)) changed = true;
       ancestor = forest.parents.get(ancestor);
     }
-    if (!grouped || task.focused) continue;
+    if (task.focused) continue;
     const document = documents.get(task.path);
     if (document && document.focusedCount === 0) open(FILES_GROUP);
     while (node && node.focusedCount === 0) {

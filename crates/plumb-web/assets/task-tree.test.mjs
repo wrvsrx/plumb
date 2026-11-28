@@ -24,6 +24,11 @@ const tasks = [
   task('notes/two.plumb', 'f', 1, 'e'),
 ];
 
+const filesKey = JSON.stringify(['files']);
+const openedFiles = (records, folds = {}) => taskListItems(records, {
+  ...folds, expandedGroups: new Set([filesKey]),
+}).slice(1); // Keep the real depth but omit the outer control in subtree assertions.
+
 function shape(items) {
   return items.map((item) => (item.kind === 'document'
     ? `doc:${item.path}:${item.hidden}/${item.total}:${item.collapsed}`
@@ -39,7 +44,7 @@ test('child counts only describe subtasks in the rendered record list', () => {
 });
 
 test('an unfolded list keeps every document and task in source order', () => {
-  assert.deepEqual(shape(taskListItems(tasks)), [
+  assert.deepEqual(shape(openedFiles(tasks)), [
     'doc:notes/one.plumb:0/4:false',
     'a:false:0', 'b:false:0', 'c:false:0', 'd:false:0',
     'doc:notes/two.plumb:0/2:false',
@@ -48,7 +53,7 @@ test('an unfolded list keeps every document and task in source order', () => {
 });
 
 test('collapsing a document hides its tasks and reports the hidden count', () => {
-  const items = taskListItems(tasks, { documents: new Set(['notes/one.plumb']) });
+  const items = openedFiles(tasks, { documents: new Set(['notes/one.plumb']) });
   assert.deepEqual(shape(items), [
     'doc:notes/one.plumb:4/4:true',
     'doc:notes/two.plumb:0/2:false',
@@ -58,7 +63,7 @@ test('collapsing a document hides its tasks and reports the hidden count', () =>
 
 test('collapsing a task hides its whole subtree and counts hidden descendants', () => {
   assert.deepEqual(
-    shape(taskListItems(tasks, { tasks: new Set(['a']) })),
+    shape(openedFiles(tasks, { tasks: new Set(['a']) })),
     [
       'doc:notes/one.plumb:3/4:false',
       'a:true:3',
@@ -67,27 +72,27 @@ test('collapsing a task hides its whole subtree and counts hidden descendants', 
     ],
   );
   assert.deepEqual(
-    shape(taskListItems(tasks, { tasks: new Set(['b']) })),
+    shape(openedFiles(tasks, { tasks: new Set(['b']) })),
     ['doc:notes/one.plumb:1/4:false', 'a:false:0', 'b:true:1', 'd:false:0', 'doc:notes/two.plumb:0/2:false', 'e:false:0', 'f:false:0'],
   );
 });
 
 test('outer collapse wins while nested collapse state is retained', () => {
   const collapsed = { tasks: new Set(['a', 'b']) };
-  assert.deepEqual(shape(taskListItems(tasks, collapsed)), [
+  assert.deepEqual(shape(openedFiles(tasks, collapsed)), [
     'doc:notes/one.plumb:3/4:false',
     'a:true:3',
     'doc:notes/two.plumb:0/2:false',
     'e:false:0', 'f:false:0',
   ]);
   collapsed.tasks.delete('a');
-  assert.deepEqual(shape(taskListItems(tasks, collapsed)).slice(0, 5), [
+  assert.deepEqual(shape(openedFiles(tasks, collapsed)).slice(0, 5), [
     'doc:notes/one.plumb:1/4:false', 'a:false:0', 'b:true:1', 'd:false:0', 'doc:notes/two.plumb:0/2:false',
   ]);
 });
 
 test('a collapsed task without rendered subtasks folds nothing', () => {
-  const items = taskListItems(tasks, { tasks: new Set(['c', 'f']) });
+  const items = openedFiles(tasks, { tasks: new Set(['c', 'f']) });
   assert.deepEqual(shape(items), [
     'doc:notes/one.plumb:0/4:false', 'a:false:0', 'b:false:0', 'c:false:0', 'd:false:0',
     'doc:notes/two.plumb:0/2:false', 'e:false:0', 'f:false:0',
@@ -95,7 +100,7 @@ test('a collapsed task without rendered subtasks folds nothing', () => {
 });
 
 test('a collapsed subtree never leaks into the next document', () => {
-  const items = taskListItems(tasks, { tasks: new Set(['d']) });
+  const items = openedFiles(tasks, { tasks: new Set(['d']) });
   const two = items.filter((item) => item.kind === 'task' && item.task.path === 'notes/two.plumb');
   assert.deepEqual(two.map((item) => item.task.key), ['e', 'f']);
 });
@@ -110,16 +115,36 @@ test('ancestors resolve through the rendered records and reveal clears them', ()
   assert.equal(revealTask(collapsed, tasks, deepest), false);
 });
 
-test('missing fold state means everything is expanded', () => {
-  assert.deepEqual(shape(taskListItems(tasks, {})), shape(taskListItems(tasks)));
-  assert.deepEqual(shape(taskListItems(tasks)), [
-    'doc:notes/one.plumb:0/4:false', 'a:false:0', 'b:false:0', 'c:false:0', 'd:false:0',
-    'doc:notes/two.plumb:0/2:false', 'e:false:0', 'f:false:0',
-  ]);
+test('the virtual focused root folds all files when no task is focused', () => {
+  const [group, ...rows] = taskListItems(tasks);
+  assert.deepEqual(rows, []);
+  assert.deepEqual([group.key, group.depth, group.documents, group.total, group.collapsed],
+    [filesKey, 0, 2, 6, true]);
+  assert.deepEqual(taskListItems([]), []);
+  const folds = {};
+  assert.equal(revealTask(folds, tasks, tasks[2]), true);
+  assert.deepEqual(visibleKeys(taskListItems(tasks, folds)), ['a', 'b', 'c', 'd', 'e', 'f']);
 });
 
 const focusedTasks = tasks.map((task) => ({ ...task, focused: task.key === 'c' }));
 const visibleKeys = (items) => items.filter((item) => item.kind === 'task').map((item) => item.task.key);
+
+test('local folds reuse the snapshot tree and do not revisit hidden task records', () => {
+  let reads = 0;
+  const makeRecords = (size) => Array.from({ length: size }, (_, i) => ({
+    ...task(`note-${i}.plumb`, `task-${i}`, 0),
+    get focused() { reads += 1; return false; },
+  }));
+  for (const size of [4, 400]) {
+    const records = makeRecords(size);
+    const before = reads;
+    assert.equal(taskListItems(records)[0].total, size);
+    assert.equal(reads - before, size);
+    assert.equal(openedFiles(records).length, size * 2);
+    assert.equal(taskListItems(records).length, 1);
+    assert.equal(reads - before, size);
+  }
+});
 
 test('focus retains its ancestor path and groups entire unfocused sibling trees and files', () => {
   const items = taskListItems(focusedTasks);
@@ -156,7 +181,7 @@ test('file focus counts survive manual collapse and omit filtered-out tasks', ()
   assert.equal(taskListItems(focusedTasks, folds)[0].focusedCount, 1);
   const filtered = focusedTasks.filter((task) => task.key !== 'c');
   assert.equal(taskListItems(filtered)[0].focusedCount, 0);
-  assert.equal(taskListItems(filtered).some((item) => item.kind === 'group'), false);
+  assert.deepEqual(taskListItems(filtered).map((item) => [item.kind, item.total]), [['group', 5]]);
 });
 
 test('selection reveals an unfocused task through its group and manual ancestor folds', () => {
@@ -168,7 +193,7 @@ test('selection reveals an unfocused task through its group and manual ancestor 
   assert.deepEqual(visibleKeys(taskListItems(focusedTasks, folds)), ['a', 'b', 'c', 'd', 'e', 'f']);
 });
 
-test('focus transitions reveal the new branch, retain manual folds on refresh, and restore the plain tree', () => {
+test('focus transitions reveal the new branch, retain manual folds on refresh, and fall back to the folded root', () => {
   const folds = { tasks: new Set(['b']) };
   assert.deepEqual(visibleKeys(taskListItems(focusedTasks, folds)), ['a', 'b']);
   revealTask(folds, focusedTasks, focusedTasks[2]);
@@ -176,10 +201,10 @@ test('focus transitions reveal the new branch, retain manual folds on refresh, a
   folds.tasks.add('b');
   assert.deepEqual(visibleKeys(taskListItems(structuredClone(focusedTasks), folds)), ['a', 'b']);
   folds.tasks.clear();
-  assert.deepEqual(visibleKeys(taskListItems(tasks, folds)), ['a', 'b', 'c', 'd', 'e', 'f']);
+  assert.deepEqual(visibleKeys(taskListItems(tasks, folds)), []);
 });
 
-test('appending an unfocused page keeps one outer group and its manual expansion', () => {
+test('refreshing with another unfocused file keeps one outer group and its manual expansion', () => {
   const folds = {};
   const first = taskListItems(focusedTasks, folds);
   const files = first.find((item) => item.kind === 'group' && item.documents);
@@ -209,17 +234,17 @@ test('display depth comes from tree edges and groups add one parent level', () =
 
 test('document task replaces the virtual file row and retains foldable children', () => {
   const records = [
-    { ...task('project.plumb', 'document', 0), locator: { kind: 'document' } },
+    { ...task('project.plumb', 'document', 1), locator: { kind: 'document' } },
     task('project.plumb', 'child', 1, 'document'),
     task('other.plumb', 'other', 0),
   ];
-  const rows = taskListItems(records);
+  const rows = openedFiles(records);
   assert.deepEqual(rows.map((row) => [row.kind, row.task?.key || row.path, row.depth]), [
-    ['task', 'document', 0], ['task', 'child', 1],
-    ['document', 'other.plumb', 0], ['task', 'other', 1],
+    ['task', 'document', 1], ['task', 'child', 2],
+    ['document', 'other.plumb', 1], ['task', 'other', 2],
   ]);
   const collapsed = { tasks: new Set(['document']) };
-  assert.equal(taskListItems(records, collapsed)[0].hiddenCount, 1);
+  assert.equal(openedFiles(records, collapsed)[0].hiddenCount, 1);
   assert.equal(revealTask(collapsed, records, records[1]), true);
   assert.equal(collapsed.tasks.size, 0);
 });
@@ -252,25 +277,25 @@ test('filtered context tree compacts single-child chains and shares branching ow
   const company = [owner(10, '国内'), owner(20, '字节')];
   const a = contextual('a', 30, company), b = contextual('b', 40, company);
   const c = contextual('c', 60, [owner(10, '国内'), owner(50, '腾讯')]);
-  assert.deepEqual(labels(taskListItems([a, b])), ['找工作 / 国内 / 字节']);
-  const full = taskListItems([a, b, c]);
+  assert.deepEqual(labels(openedFiles([a, b])), ['找工作 / 国内 / 字节']);
+  const full = openedFiles([a, b, c]);
   assert.deepEqual(labels(full), ['找工作 / 国内', '字节', '腾讯']);
-  assert.deepEqual(full.filter(i => i.kind === 'task').map(i => [i.task.key, i.depth]), [['a', 2], ['b', 2], ['c', 2]]);
+  assert.deepEqual(full.filter(i => i.kind === 'task').map(i => [i.task.key, i.depth]), [['a', 3], ['b', 3], ['c', 3]]);
   assert.equal(full[0].total, 3);
-  assert.deepEqual(labels(taskListItems([])), []);
+  assert.deepEqual(labels(openedFiles([])), []);
 });
 
 test('same-label owners remain distinct and task/event boundaries never compact', () => {
   const a = contextual('a', 30, [owner(10, 'Same')]);
   const b = contextual('b', 50, [owner(40, 'Same')]);
-  assert.deepEqual(labels(taskListItems([a, b])), ['找工作', 'Same', 'Same']);
+  assert.deepEqual(labels(openedFiles([a, b])), ['找工作', 'Same', 'Same']);
   const parent = contextual('parent', 20, [owner(10, 'Company')]);
   const child = contextual('child', 40, [owner(10, 'Company'), owner(20, 'Parent', true), owner(30, 'Context')], { parentKey: 'parent' });
-  const items = taskListItems([parent, child]);
+  const items = openedFiles([parent, child]);
   assert.deepEqual(labels(items), ['找工作 / Company', 'Context']);
   assert.deepEqual(items.filter(i => i.kind === 'task').map(i => i.task.key), ['parent', 'child']);
   const event = contextual('a', 40, [owner(10, 'Company'), owner(20, 'Meeting', true), owner(30, 'Context')]);
-  assert.deepEqual(labels(taskListItems([event])), ['找工作 / Company', 'Meeting', 'Context']);
+  assert.deepEqual(labels(openedFiles([event])), ['找工作 / Company', 'Meeting', 'Context']);
 });
 
 test('context folding and reveal work through compact chains and focused groups', () => {
@@ -283,16 +308,16 @@ test('context folding and reveal work through compact chains and focused groups'
   assert.deepEqual(taskListItems([a, b], collapsed).filter(i => i.kind === 'task').map(i => i.task.key), ['a', 'b']);
 });
 
-test('complete-document continuation cannot split or recompact earlier context rows', () => {
+test('adding an unrelated file does not recompact existing context rows', () => {
   const first = [contextual('a', 30, [owner(10, 'Company')]), contextual('b', 40, [owner(10, 'Company')])];
   const next = contextual('c', 30, [owner(10, 'Elsewhere')], { path: 'other.plumb', documentId: 'other', ancestry: ['Other'] });
-  assert.deepEqual(taskListItems([...first, next]).slice(0, 3), taskListItems(first));
+  assert.deepEqual(openedFiles([...first, next]).slice(0, 3), openedFiles(first));
 });
 
 test('document tasks replace the root while keeping ordinary context children', () => {
   const root = contextual('root', 0, [], { locator: { kind: 'document' } });
   const child = contextual('a', 30, [owner(10, 'Company')], { parentKey: 'root' });
-  const items = taskListItems([root, child]);
+  const items = openedFiles([root, child]);
   assert.equal(items[0].kind, 'task');
   assert.equal(items[0].task.key, 'root');
   assert.deepEqual(labels(items), ['Company']);
@@ -301,8 +326,8 @@ test('document tasks replace the root while keeping ordinary context children', 
 test('untitled task ancestors remain independent even when context labels skip them', () => {
   const parent = contextual('parent', 10, [], { title: '' });
   const child = contextual('child', 30, [owner(20, 'Context')], { parentKey: 'parent' });
-  const items = taskListItems([parent, child]);
+  const items = openedFiles([parent, child]);
   assert.deepEqual(items.map(item => item.kind), ['document', 'task', 'context', 'task']);
   assert.equal(items[1].childCount, 1);
-  assert.equal(items[3].depth, 3);
+  assert.equal(items[3].depth, 4);
 });

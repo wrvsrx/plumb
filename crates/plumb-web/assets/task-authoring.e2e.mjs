@@ -51,7 +51,7 @@ await evaluate(`(async () => {
     }
     throw new Error('timed out waiting for browser state');
   };
-  await waitFor(() => document.querySelector('.task-row'));
+  await waitFor(() => !document.querySelector('#new-task').disabled);
   document.querySelector('#new-task').click();
   const form = await waitFor(() => document.querySelector('.task-form'));
   const title = 'Browser authored task ' + Date.now();
@@ -64,6 +64,7 @@ await evaluate(`(async () => {
   form.elements.priority.value = '7';
   form.requestSubmit();
   await waitFor(() => !document.querySelector('.task-form') && /Task created/.test(document.querySelector('#notification').textContent));
+  document.querySelectorAll('.task-unfocused-group[aria-expanded="false"]').forEach(group => group.click());
   const row = await waitFor(() => Array.from(document.querySelectorAll('.task-row')).find((candidate) => candidate.querySelector('strong')?.textContent === title));
   row.click();
   await waitFor(() => document.querySelector('.task-detail .edit-task'));
@@ -89,7 +90,7 @@ const result = await evaluate(`(async () => {
   const result = await fetch('/api/query', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ view: 'tasks', limit: 100, traversal: {} }),
+    body: JSON.stringify({ view: 'tasks', traversal: {} }),
   }).then((response) => response.json());
   const task = result.tasks.tasks.find((candidate) => candidate.title === window.__plumbE2eTaskTitle);
   return {

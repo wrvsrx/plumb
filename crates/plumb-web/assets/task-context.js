@@ -100,31 +100,6 @@ export function taskQueryScope(request) {
   return JSON.stringify([request.query, request.presets, request.filters]);
 }
 
-export async function queryTaskContext(request, snapshot, append, execute) {
-  const refresh = async (extra = 0) => {
-    const limit = Math.max(request.limit, (snapshot?.tasks.length || 0) + extra);
-    const result = await execute({
-      ...request,
-      cursor: null,
-      limit,
-      retainedDocuments: [...new Set((snapshot?.tasks || []).map((task) => task.documentId))],
-    });
-    return { ...result, tasks: { ...result.tasks, pageLimit: limit } };
-  };
-  if (!append || !snapshot?.nextCursor) return refresh();
-  try {
-    const limit = snapshot.pageLimit || request.limit;
-    const result = await execute({ ...request, limit, cursor: snapshot.nextCursor });
-    if (result.tasks.revision === snapshot.revision) {
-      return { ...result, tasks: { ...result.tasks, pageLimit: limit, tasks: [...snapshot.tasks, ...result.tasks.tasks] } };
-    }
-  } catch (error) {
-    if (error.source !== 'cursor') throw error;
-  }
-  // A stale page is not a deletion. Rebuild one coherent prefix at the new revision.
-  return refresh(request.limit);
-}
-
 // Viewport observations are ephemeral; selection is deliberately not the
 // reading anchor when a neighboring task can carry the browsing context.
 export function reconcileTaskViewport(previous, tasks, observations, selected, operation) {

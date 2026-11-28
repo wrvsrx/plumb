@@ -18,7 +18,7 @@ import {
 import { EDITABLE_TASK_PROPERTIES, missingTaskProperties, taskTimeSpent } from './task-ui.js';
 import { revealTask, taskListItems } from './task-tree.js';
 import { installTaskStickyContext } from './task-sticky.js';
-import { captureTaskContext, reconcileTaskContext, reconcileTaskViewport, taskQueryScope, queryTaskContext, taskSelectionRequest } from './task-context.js';
+import { captureTaskContext, reconcileTaskContext, reconcileTaskViewport, taskQueryScope, taskSelectionRequest } from './task-context.js';
 import {
   focusAge,
   focusBadge,
@@ -610,15 +610,13 @@ import {
     return Array.from(edgeOptions.querySelectorAll('input[value]:checked')).map((input) => input.value);
   }
 
-  function queryRequest(view, cursor = null) {
+  function queryRequest(view) {
     const request = {
       view,
       query: state.query[view],
       presets: state.presets[view],
       filters: state.filters[view],
       sort: state.sort[view],
-      limit: view === 'tasks' ? 100 : null,
-      cursor,
       traversal: view === 'graph' ? {
         current: state.local ? state.current : null,
         depth: state.local ? Number(depth.value) : null,
@@ -641,7 +639,7 @@ import {
     });
   }
 
-  async function executeQuery(view, cursor = null, request = queryRequest(view, cursor)) {
+  async function executeQuery(request) {
     const response = await fetch(config.queryUrl, {
       method: 'POST',
       cache: 'no-store',
@@ -665,7 +663,7 @@ import {
     const request = queryRequest('graph');
     const basisKey = graphBasisKey(request);
     try {
-      const result = await executeQuery('graph', null, request);
+      const result = await executeQuery(request);
       if (loadRevision !== state.graphLoadRevision) return;
       observeRevision(state.workspaceRevision, result.revision);
       state.visibleNodes = new Set(result.visibleNodes);
@@ -1220,8 +1218,9 @@ import {
     syncDetail();
   }
 
-  async function loadTasks(cursor = null, handoff = null) {
+  async function loadTasks(handoff = null) {
     const generation = ++state.taskLoadRevision;
+    // No limit or cursor: the indexed query returns the full filtered tree.
     const request = queryRequest('tasks');
     const requestedSelection = state.selectedTask;
     Object.assign(request, taskSelectionRequest(requestedSelection,
@@ -1229,15 +1228,14 @@ import {
     const scope = taskQueryScope(request);
     const snapshot = scope === state.taskScope ? state.tasks : null;
     try {
-      const result = await queryTaskContext(request, snapshot, Boolean(cursor),
-        (query) => executeQuery('tasks', query.cursor, query));
+      const result = await executeQuery(request);
       if (generation !== state.taskLoadRevision) return;
-      if (state.selectedTask !== requestedSelection) return loadTasks(cursor, handoff);
+      if (state.selectedTask !== requestedSelection) return loadTasks(handoff);
       // A successor removed before the refresh must not invalidate the original
       // selection merely because this request projected the successor instead.
       if (handoff && requestedSelection === handoff.from
         && !result.tasks.selectedTask && !result.tasks.tasks.some((task) => task.key === handoff.to)) {
-        return loadTasks(cursor);
+        return loadTasks();
       }
       // Capture at installation, so selection/folding changed during the request wins.
       const context = captureTaskContext(state.tasks?.tasks || [], state.selectedTask, state.collapsed, taskByKey(state.tasks, state.selectedTask));
@@ -1606,7 +1604,7 @@ import {
   function toggleTaskSubtree(key) {
     if (state.collapsed.tasks.has(key)) state.collapsed.tasks.delete(key);
     else state.collapsed.tasks.add(key);
-    renderTasks();
+    renderTaskRows();
   }
 
   function containsFocusBadge(count) {
@@ -1633,11 +1631,12 @@ import {
     label.className = 'task-unfocused-label';
     label.textContent = item.documents ? `Unfocused files · ${item.documents}` : `Unfocused tasks · ${item.total}`;
     button.append(mark, label);
-    button.title = `${item.total} tasks in loaded results`;
+    button.title = `${countLabel(item.total, 'task')} in the current results`;
     button.addEventListener('click', () => {
       if (state.collapsed.expandedGroups.has(item.key)) state.collapsed.expandedGroups.delete(item.key);
       else state.collapsed.expandedGroups.add(item.key);
-      renderTasks();
+      renderTaskRows();
+      taskList.querySelector(`[data-group-key="${CSS.escape(item.key)}"]`)?.focus({ preventScroll: true });
     });
     return button;
   }
@@ -1659,7 +1658,7 @@ import {
           if (!item.collapsed) state.collapsed.documents.add(item.path);
         } else if (!item.collapsed) state.collapsed.contexts.add(item.key);
         if (item.collapsed) keys.forEach((key) => state.collapsed.contexts.delete(key));
-        renderTasks();
+        renderTaskRows();
       },
     }));
     const path = document.createElement('span');
@@ -1795,29 +1794,27 @@ import {
     return button;
   }
 
-  function renderTasks() {
+  function renderTaskRows() {
     if (!state.tasks) return;
     const tasks = state.tasks.tasks;
     taskList.replaceChildren();
-    taskEmpty.hidden = tasks.length > 0;
-    newTaskButton.disabled = !config.taskMutations || !state.tasks.documents?.length || Boolean(state.pendingTask);
-    // Focused-first is the fixed primary order; the ordinary sort keys apply
-    // only inside each focused group.
-    taskSummary.textContent = `${tasks.filter((task) => task.matched !== false).length} tasks${state.tasks.complete ? '' : ' (truncated)'} · focused first`;
     const items = taskListItems(tasks, state.collapsed);
     items.forEach((item) => {
       taskList.append(item.kind === 'group' ? unfocusedGroupItem(item)
         : item.kind === 'document' || item.kind === 'context' ? taskDocumentItem(item) : taskListItem(item));
     });
-    if (state.tasks.nextCursor) {
-      const more = document.createElement('button');
-      more.type = 'button';
-      more.className = 'load-more-tasks';
-      more.textContent = 'Load more';
-      more.addEventListener('click', () => loadTasks(state.tasks.nextCursor));
-      taskList.append(more);
-    }
     taskSticky.reset(items);
+  }
+
+  function renderTasks() {
+    if (!state.tasks) return;
+    const tasks = state.tasks.tasks;
+    taskEmpty.hidden = tasks.length > 0;
+    newTaskButton.disabled = !config.taskMutations || !state.tasks.documents?.length || Boolean(state.pendingTask);
+    // Focused-first is the fixed primary order; the ordinary sort keys apply
+    // only inside each focused group.
+    taskSummary.textContent = `${tasks.filter((task) => task.matched !== false).length} tasks${state.tasks.complete ? '' : ' (truncated)'} · focused first`;
+    renderTaskRows();
     if (state.taskContext) {
       renderNodeDetail(taskPanel, state.taskContext);
     } else if (state.selectedTask) {
@@ -1898,7 +1895,7 @@ import {
       observeMutationResponse(response);
       const result = body ? JSON.parse(body) : {};
       const retained = result.retainedTask;
-      await loadTasks(null, retained ? {
+      await loadTasks(retained ? {
         from: task.key, fromRevision: task.revision,
         to: retained.key, revision: retained.revision,
       } : null);
@@ -1955,15 +1952,8 @@ import {
       || (state.tasks.selectedTask?.key === task.key && state.tasks.selectedInResults);
   }
 
-  async function jumpToTask(task) {
+  function jumpToTask(task) {
     if (!taskJumpAvailable(task)) return;
-    const scope = state.taskScope;
-    while (!state.tasks.tasks.some((item) => item.key === task.key) && state.tasks.nextCursor) {
-      const cursor = state.tasks.nextCursor;
-      await loadTasks(cursor);
-      if (state.selectedTask !== task.key || state.taskScope !== scope || !taskJumpAvailable(task)) return;
-      if (state.tasks.nextCursor === cursor) return;
-    }
     const target = state.tasks.tasks.find((item) => item.key === task.key);
     if (target) selectTask(target, { navigate: true, showDetail: !state.narrow });
   }
@@ -2543,7 +2533,7 @@ import {
       if (!response.ok) throw new Error(body || `HTTP ${response.status}`);
       observeMutationResponse(response);
       const result = body ? JSON.parse(body) : {};
-      await loadTasks(null, result.generatedTask ? { from: task.key, to: result.generatedTask } : null);
+      await loadTasks(result.generatedTask ? { from: task.key, to: result.generatedTask } : null);
       notify(`${verb}d task.`);
     } catch (error) {
       await loadTasks();

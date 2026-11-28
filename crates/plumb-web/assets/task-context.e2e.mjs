@@ -82,7 +82,7 @@ try {
   }
   await command('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await command('Page.navigate', { url: `${origin}/tasks` });
-  await waitFor(() => evaluate('Boolean(document.querySelector(".load-more-tasks"))'));
+  await waitFor(() => evaluate('Boolean(document.querySelector(".task-unfocused-files[aria-expanded=false]"))'));
   const result = await evaluate(`(async () => {
     const wait = async (test) => {
       for (let i = 0; i < 200; i++) { if (test()) return; await new Promise(r => setTimeout(r, 50)); }
@@ -92,13 +92,16 @@ try {
     const row = (id) => rows().find(r => r.dataset.taskKey.endsWith(':' + id));
     const select = (id) => row(id).querySelector('.task-row').click();
     window.contextTest = { wait, rows, row, select };
-    select('task-0');
+    const files = document.querySelector('.task-unfocused-files');
+    if (rows().length || document.querySelector('.load-more-tasks')) throw new Error('unfocused tasks should not render initially');
+    if (!files.textContent.includes('261')) throw new Error('file count is not based on the full result');
+    const originalFetch = window.fetch;
+    const requests = [];
+    window.fetch = (...args) => { requests.push(args[0]); return originalFetch(...args); };
+    files.click();
+    if (!row('task-259') || !row('recur') || requests.length) throw new Error('expansion must reveal all results without requests');
+    window.fetch = originalFetch;
     const listPane = document.querySelector('.task-list-pane');
-    listPane.scrollTop = listPane.scrollHeight;
-    const pageScroll = listPane.scrollTop;
-    document.querySelector('.load-more-tasks').click();
-    await wait(() => row('recur'));
-    if (Math.abs(listPane.scrollTop - pageScroll) > 1) throw new Error('Load more pulled the viewport back to the old selection');
     const loaded = rows().length;
     row('recur').scrollIntoView({ block: 'center' });
     select('recur');
@@ -112,7 +115,7 @@ try {
     if (document.querySelector('.task-detail h1').textContent !== 'Routine') throw new Error('cancel did not select next instance');
     select('neighbor');
     const after = rows().length;
-    if (after < loaded) throw new Error('refresh lost loaded extent');
+    if (after < loaded) throw new Error('refresh lost matching rows');
     if (!new URL(location.href).searchParams.get('selected').endsWith(':neighbor')) throw new Error('URL selection disagrees');
     if (!row('neighbor').classList.contains('selected')) throw new Error('row selection disagrees');
     const fileToggle = [...document.querySelectorAll('.task-document-toggle')].find(row => row.querySelector('.task-document-path')?.title === '120.plumb').querySelector('.task-disclosure');
@@ -143,7 +146,7 @@ try {
     document.querySelector('.focus-task').click();
     await wait(() => !row('neighbor').classList.contains('focused'));
     if (Math.abs(neighborTop() - readingTop) > 1) throw new Error('Unfocus moved the reading context');
-    // Reorder this document beyond the old prefix; retention must cover its new position.
+    // Reorder a document without losing it or the viewport anchor.
     row('task-151').scrollIntoView({ block: 'start' });
     const priorityTop = row('task-151').getBoundingClientRect().top;
     select('task-150');
@@ -151,12 +154,12 @@ try {
     const form = document.querySelector('.task-property-editor');
     form.elements.value.value = '-100'; form.requestSubmit();
     await wait(() => document.querySelector('.task-property-value[data-property="priority"]')?.textContent === '-100');
-    if (!row('task-150') || rows().length < 260) throw new Error('reordered selection was paged away ' + JSON.stringify({ count: rows().length, present: !!row('task-150'), summary: document.querySelector('#task-summary').textContent, selected: document.querySelector('.task-detail h1')?.textContent, notice: document.querySelector('#notification').textContent }));
+    if (!row('task-150') || rows().length < 260) throw new Error('reordered selection disappeared ' + JSON.stringify({ count: rows().length, present: !!row('task-150'), summary: document.querySelector('#task-summary').textContent, selected: document.querySelector('.task-detail h1')?.textContent, notice: document.querySelector('#notification').textContent }));
     if (Math.abs(row('task-151').getBoundingClientRect().top - priorityTop) > 1) throw new Error('Priority edit moved the reading context');
     return { loaded, after, selected: document.querySelector('.task-detail h1').textContent };
   })()`);
   assert.equal(result.selected, 'Task 150');
-  console.log('Pagination, recur completion, selection, grouping and reorder:', result);
+  console.log('Full results, recur completion, selection, grouping and reorder:', result);
   // An external deletion goes through the same coordinator as local mutations.
   await unlink(join(root, '150.plumb'));
   await waitFor(() => evaluate('!contextTest.row("task-150")'));
@@ -282,13 +285,13 @@ try {
     if (new URL(location.href).searchParams.get('selected') !== selected) throw new Error('same-title insertion stole selection');
   })()`);
   console.log('Same-title insertion preserves selection');
-  // Cold URL selection outside the first page remains available for explicit navigation.
+  // Cold URL selection opens the group containing the matching task.
   const retainedUrl = new URL(`${origin}/tasks`);
   retainedUrl.searchParams.set('cel', 'priority != null && priority >= 0');
   retainedUrl.searchParams.set('selected', selection);
   await command('Page.navigate', { url: retainedUrl.href });
   await waitFor(() => evaluate(`(() => { const error = document.querySelector('.task-filters .query-error'); if (error && !error.hidden && error.textContent) throw new Error(error.textContent); return document.querySelector('.task-detail h1')?.textContent === 'Task 220'; })()`));
-  assert.equal(await evaluate('Boolean(document.querySelector(".task-list-item.selected"))'), false);
+  assert.equal(await evaluate('Boolean(document.querySelector(".task-list-item.selected"))'), true);
   assert.equal(await evaluate('document.querySelector(".jump-task").getAttribute("aria-disabled")'), 'false');
   await evaluate('document.querySelector(".jump-task").click()');
   await waitFor(() => evaluate('Boolean(document.querySelector(".task-list-item.selected"))'));
@@ -328,8 +331,10 @@ try {
     return selected;
   })()`);
   assert.equal(excluded, selection);
-  console.log('Off-page manual jump, filtered selection, disabled explanation and continued editing passed');
+  console.log('Manual jump, filtered selection, disabled explanation and continued editing passed');
   await command('Page.navigate', { url: `${origin}/tasks?q=Document%20without%20id` });
+  await waitFor(() => evaluate('Boolean(document.querySelector(".task-unfocused-files"))'));
+  await evaluate('document.querySelector(".task-unfocused-files").click()');
   await waitFor(() => evaluate('Boolean(document.querySelector(".task-list-item .task-row"))'));
   await evaluate(`(async () => {
     const wait = async test => {
@@ -361,7 +366,7 @@ try {
   })()`);
   const documentSource = await readFile(join(root, 'document.plumb'), 'utf8');
   assert.ok(documentSource.includes('`= priority 9'));
-  assert.ok(documentSource.includes('`= due 2099-01-02'));
+  assert.match(documentSource, /^`= due +2099-01-02T/m);
   assert.ok(documentSource.endsWith('Body stays.\n'));
   assert.equal(documentSource.includes('`@'), false);
   console.log('Document task without id supports add/edit property, form save and focus');

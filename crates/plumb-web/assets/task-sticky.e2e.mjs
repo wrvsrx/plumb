@@ -98,9 +98,14 @@ try {
     await evaluate(`(() => { const row = (${row})(${JSON.stringify(title)}), pane = ${pane}; pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - ${offset}; })()`);
     await settle();
   }
+  async function openTasks() {
+    await navigate(`${base}/tasks`);
+    await until(() => evaluate(`Boolean(document.querySelector('.task-unfocused-files'))`), 'task group missing');
+    await evaluate(`document.querySelector('.task-unfocused-files[aria-expanded="false"]')?.click()`);
+  }
   for (const width of [1280, 390]) {
     await command('Emulation.setDeviceMetricsOverride', { width, height: 740, deviceScaleFactor: 1, mobile: width < 600 });
-    await navigate(`${base}/tasks`);
+    await openTasks();
     await until(() => evaluate(`document.querySelectorAll('.task-list-item').length > 100`), 'fixture tasks missing');
     await settle();
     assert.equal(await visible(), false, 'no context at list start');
@@ -121,11 +126,6 @@ try {
     for (const title of ['Alpha 10', 'Beta 10', 'Alpha 20']) await scrollTo(title);
     assert.equal(await evaluate('window.stickyRequests'), 0);
     await evaluate('window.fetch = window.originalFetch');
-    const contextBeforeAppend = await labels();
-    await evaluate(`document.querySelector('.load-more-tasks').click()`);
-    await until(() => evaluate(`Boolean((${row})('Last 12'))`), 'continuation missing');
-    await settle();
-    assert.deepEqual(await labels(), contextBeforeAppend, 'append changed reading context');
     await scrollTo('Last 12');
     assert.deepEqual(await labels(), ['Last notebook', 'Last company']);
     await scrollTo('Alpha 20');
@@ -134,7 +134,7 @@ try {
     await evaluate(`document.activeElement.closest('.task-document-group').querySelector('.task-disclosure').click()`);
     await settle();
     assert.equal(await evaluate(`${sticky}.textContent.includes('First company') && ${sticky}.classList.contains('is-visible')`), false);
-    await navigate(`${base}/tasks`);
+    await openTasks();
     await until(() => evaluate(`Boolean((${row})('Deep child 12'))`), 'deep branch missing');
     await scrollTo('Deep child 12');
     assert.deepEqual(await labels(), ['Deep notebook', 'Parent task']);
@@ -173,7 +173,7 @@ try {
     await settle();
     assert.equal(await visible(), false);
     // The same module receives a new DOM and index after live source changes.
-    await navigate(`${base}/tasks`);
+    await openTasks();
     await until(() => evaluate(`Boolean((${row})('Alpha 12'))`), 'return to task list failed');
     await scrollTo('Alpha 12');
     await writeFile(join(root, 'notebook.plumb'), source.replace('First company', 'Renamed company'));

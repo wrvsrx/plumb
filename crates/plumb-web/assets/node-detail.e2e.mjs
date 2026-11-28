@@ -95,9 +95,14 @@ try {
     await until(() => evaluate(`Boolean((${row})(${JSON.stringify(title)}))`), `missing task ${title}`);
     await evaluate(`(${row})(${JSON.stringify(title)}).querySelector('.task-row').click()`);
   };
+  async function openTasks(url = `${base}/tasks`) {
+    await navigate(url);
+    await until(() => evaluate(`Boolean(document.querySelector('.task-unfocused-files'))`), 'task group missing');
+    await evaluate(`document.querySelector('.task-unfocused-files[aria-expanded="false"]')?.click()`);
+  }
   for (const width of [1280, 390]) {
     await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-    await navigate(`${base}/tasks?q=${encodeURIComponent('面试')}`);
+    await openTasks(`${base}/tasks?q=${encodeURIComponent('面试')}`);
     await until(() => evaluate(`document.querySelectorAll('.task-list-item').length === 2`), 'filtered interview tasks missing');
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.task-context-segment')].map(b => b.textContent)`), ['找工作', '国内', '字节']);
     await evaluate(`document.querySelector('.task-document-group .task-disclosure').click()`);
@@ -109,7 +114,7 @@ try {
     const contextUrl = await evaluate('location.href');
     await navigate(contextUrl);
     await until(() => evaluate(`document.querySelector('#task-panel h1')?.textContent === '字节' && !document.querySelector('#task-panel [aria-busy]')`), 'context URL did not restore');
-    await navigate(`${base}/tasks`);
+    await openTasks();
     await until(() => evaluate(`Boolean([...document.querySelectorAll('.task-context-segment')].find(b => b.textContent === '腾讯'))`), 'branching context missing');
     const jobsShape = await evaluate(`[...document.querySelectorAll('.task-document-path')].filter(p => ['找工作', '字节', '腾讯'].some(t => p.textContent.includes(t))).map(p => p.textContent)`);
     assert.deepEqual(jobsShape, ['找工作 / 国内', '字节', '腾讯']);
@@ -127,7 +132,7 @@ try {
     await until(() => evaluate(`Boolean(document.querySelector('#note-panel .task-detail .complete-task'))`), 'graph task facet missing');
     const graphBody = await evaluate(`document.querySelector('#note-panel .note-content').innerHTML`);
     const graphFields = await evaluate(`document.querySelector('#note-panel .task-fields').textContent`);
-    await navigate(`${base}/tasks`);
+    await openTasks();
     await until(() => evaluate(`Boolean([...document.querySelectorAll('.task-context-segment')].find(b => b.textContent === 'Nested'))`), 'compact context missing');
     await evaluate(`[...document.querySelectorAll('.task-context-segment')].find(b => b.textContent === 'Nested').click()`);
     await until(() => evaluate(`document.querySelector('#task-panel h1')?.textContent === 'Nested' && !document.querySelector('#task-panel [aria-busy]')`), 'context node detail missing');
@@ -181,7 +186,7 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth > document.documentElement.clientWidth'), false);
   }
   // Hold a real response, switch selection, then release it out of order.
-  await navigate(`${base}/tasks`);
+  await openTasks();
   await select('Sibling');
   await until(() => loaded('#task-panel'), 'sibling content missing');
   const holdNext = `(() => {
