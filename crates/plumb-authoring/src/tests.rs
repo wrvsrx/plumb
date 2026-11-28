@@ -23,8 +23,10 @@ fn markers(block: &OwnedBlock) -> Vec<String> {
         .collect()
 }
 
+const ALIGN: DeclarationEditOptions = DeclarationEditOptions { property_alignment: crate::PropertyAlignment::Always };
+
 const KEEP: DeclarationEditOptions = DeclarationEditOptions {
-    align_properties: false,
+    property_alignment: crate::PropertyAlignment::Never,
 };
 
 /// The single edit of a green block transaction that keeps existing padding.
@@ -1031,7 +1033,7 @@ fn groups_multi_element_association_keys_but_not_first_rest_values() {
 #[test]
 fn property_mutations_align_only_the_affected_direct_runs() {
     let source =
-        "`- Task\n\n `+ task\n\n `@ task-id\n\n `= due tomorrow\n `= priority 20\n\n `note Keep\n";
+        "`- Task\n\n `+ task\n\n `@ task-id\n\n `= due      tomorrow\n `= priority 20\n\n `note Keep\n";
     let parsed = parse(source);
     let mut owned = OwnedBlock::from_syntax(source, &parsed.syntax.blocks[0]);
     owned.insert_declaration(OwnedAttribute::quoted("created", "now"));
@@ -1276,15 +1278,15 @@ fn property_alignment_is_identical_for_owned_block_and_root_owners() {
     let insert = [DeclarationEdit::property("created", "now")];
     let block = "`- Task\n `+ task\n `= due tomorrow\n `= p 1\n";
     let expected_rows = "`= due     tomorrow\n `= p       1\n `= created now\n";
-    let edited = transaction(block, first_block(block), &insert, DeclarationEditOptions::default());
+    let edited = transaction(block, first_block(block), &insert, ALIGN);
     assert!(edited.contains(expected_rows), "{edited:?}");
 
     let mut owned = OwnedBlock::from_syntax(block, &parse(block).syntax.blocks[0]);
-    assert!(edit_owned_declarations(&mut owned, &insert, DeclarationEditOptions::default()).unwrap());
+    assert!(edit_owned_declarations(&mut owned, &insert, ALIGN).unwrap());
     assert!(owned.format().unwrap().contains(expected_rows), "{:?}", owned.format());
 
     let document = "`= due tomorrow\n`= p 1\n\nBody\n";
-    let edited = transaction(document, root(), &insert, DeclarationEditOptions::default());
+    let edited = transaction(document, root(), &insert, ALIGN);
     assert_eq!(edited, "`= due     tomorrow\n`= p       1\n`= created now\n\nBody\n");
 }
 
@@ -1307,7 +1309,7 @@ fn property_removal_shrinks_alignment_for_every_owner() {
 fn disabled_alignment_preserves_existing_padding_and_writes_one_space() {
     let block = "`- Task\n `= due     tomorrow\n `= created now\n";
     let options = DeclarationEditOptions {
-        align_properties: false,
+        property_alignment: crate::PropertyAlignment::Never,
     };
     assert_eq!(
         transaction(block, first_block(block), &[DeclarationEdit::property("priority", "2")], options),
@@ -1343,7 +1345,7 @@ fn aligned_transactions_are_fixed_points_of_align_arguments() {
             source,
             owner,
             &[DeclarationEdit::property("created", "2026-08-26T00:00:00+08:00")],
-            DeclarationEditOptions::default(),
+            ALIGN,
         );
         assert!(edited.contains("title   My Note"), "{edited:?}");
         let parsed = parse(&edited);
@@ -1377,7 +1379,7 @@ fn id_and_facet_changes_never_align_properties() {
 fn body_blocks_and_facets_break_root_and_block_runs() {
     let document = "`= a 1\n`= longer 2\n\nBody\n\n`= x 1\n`= y 2\n";
     assert_eq!(
-        transaction(document, root(), &[DeclarationEdit::property("ab", "3")], DeclarationEditOptions::default()),
+        transaction(document, root(), &[DeclarationEdit::property("ab", "3")], ALIGN),
         "`= a      1\n`= longer 2\n`= ab     3\n\nBody\n\n`= x 1\n`= y 2\n"
     );
     let block = "`- Task\n `= a 1\n\n `note body\n\n `= x 1\n `= longer 2\n";
@@ -1385,7 +1387,7 @@ fn body_blocks_and_facets_break_root_and_block_runs() {
         block,
         first_block(block),
         &[DeclarationEdit::remove_property("longer")],
-        DeclarationEditOptions::default(),
+        ALIGN,
     );
     assert_eq!(edited, "`- Task\n `= a 1\n\n `note body\n\n `= x 1\n");
 }
@@ -1413,4 +1415,49 @@ fn transaction_matching_rules_are_shared_by_all_owners() {
         edit_green_declarations(&document, root(), &[DeclarationEdit::id("x")], KEEP),
         Err(EditError::GeneratedInvalid)
     );
+}
+
+#[test]
+fn preserve_aligns_single_equal_width_and_padded_runs_but_not_ragged_runs() {
+    use crate::PropertyAlignment::{Always, Never, Preserve};
+    for (before, preserved, always, never) in [
+        ("`= a one\n", "`= a    one\n", "`= a    one\n", "`= a one\n"),
+        ("`= a one\n`= b two\n", "`= a    one\n`= b    two\n", "`= a    one\n`= b    two\n", "`= a one\n`= b two\n"),
+        ("`= 界  one\n`= abc two\n", "`= 界   one\n`= abc  two\n", "`= 界   one\n`= abc  two\n", "`= 界  one\n`= abc two\n"),
+        ("`= a one\n`= abc two\n", "`= a one\n`= abc two\n", "`= a    one\n`= abc  two\n", "`= a one\n`= abc two\n"),
+    ] {
+        for (mode, expected) in [(Preserve, preserved), (Always, always), (Never, never)] {
+            let options = DeclarationEditOptions { property_alignment: mode };
+            let intents = [DeclarationEdit::property("long", "three")];
+            let expected = format!("{expected}`= long three\n");
+            assert_eq!(transaction(before, root(), &intents, options), expected);
+            let nest = |rows: &str| format!("`- Item\n\n{}", rows.lines().map(|line| format!(" {line}\n")).collect::<String>());
+            let source = nest(before);
+            assert_eq!(transaction(&source, first_block(&source), &intents, options), nest(&expected));
+            let mut owned = OwnedBlock::from_syntax(&source, &parse(&source).syntax.blocks[0]);
+            edit_owned_declarations(&mut owned, &intents, options).unwrap();
+            assert_eq!(owned.format().unwrap(), nest(&expected));
+        }
+    }
+}
+
+#[test]
+fn preserve_uses_original_run_when_removing_the_longest_key() {
+    let options = DeclarationEditOptions::default();
+    let remove = [DeclarationEdit::remove_property("long")];
+    for (before, expected) in [
+        ("`= a    one\n`= long two\n", "`= a one\n"),
+        ("`= a  one\n`= long two\n", "`= a  one\n"),
+    ] {
+        assert_eq!(transaction(before, root(), &remove, options), expected);
+    }
+}
+
+#[test]
+fn preserve_realigns_both_sides_when_a_scalar_becomes_a_list() {
+    let before = "`= a    one\n`= long two\n`= bb   three\n";
+    let edit = [DeclarationEdit::SetProperty(OwnedDeclaration::list("long", ["two"]))];
+    let edited = transaction(before, root(), &edit, DeclarationEditOptions::default());
+    assert!(edited.starts_with("`= a one\n`= long\n"), "{edited}");
+    assert!(edited.ends_with("`= bb three\n"), "{edited}");
 }

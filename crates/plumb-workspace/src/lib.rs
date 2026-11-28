@@ -4,7 +4,7 @@ mod indexed_documents;
 mod agenda;
 pub use agenda::*;
 mod config;
-pub use config::{DiagnosticSettings, DiagnosticRuleSettings, EditingSettings, WorkspaceConfig};
+pub use config::{DiagnosticSettings, DiagnosticRuleSettings, EditingSettings, PropertyAlignment, WorkspaceConfig};
 mod policy_diagnostics;
 pub use policy_diagnostics::{EventPolicyState, PolicyDiagnostic, PolicyDiagnosticReport};
 use std::collections::{HashMap, HashSet};

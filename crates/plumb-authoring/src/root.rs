@@ -162,7 +162,7 @@ mod tests {
             DeclarationOwner::Root { cursor },
             intents,
             DeclarationEditOptions {
-                align_properties: false,
+                property_alignment: crate::PropertyAlignment::Never,
             },
         )
     }

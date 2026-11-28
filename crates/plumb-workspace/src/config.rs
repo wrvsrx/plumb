@@ -9,25 +9,28 @@ pub struct WorkspaceConfig {
     pub editing: EditingSettings,
 }
 
-/// Authoring policy of semantic edit proposals; not a semantic input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct EditingSettings {
-    pub align_properties: bool,
+pub use plumb_authoring::PropertyAlignment;
+
+#[derive(Deserialize)]
+#[serde(remote = "PropertyAlignment", rename_all = "kebab-case")]
+enum PropertyAlignmentValue {
+    Always,
+    Preserve,
+    Never,
 }
 
-impl Default for EditingSettings {
-    fn default() -> Self {
-        Self {
-            align_properties: true,
-        }
-    }
+/// Authoring policy of semantic edit proposals; not a semantic input.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct EditingSettings {
+    #[serde(with = "PropertyAlignmentValue")]
+    pub property_alignment: PropertyAlignment,
 }
 
 impl EditingSettings {
     pub fn declaration_options(self) -> plumb_authoring::DeclarationEditOptions {
         plumb_authoring::DeclarationEditOptions {
-            align_properties: self.align_properties,
+            property_alignment: self.property_alignment,
         }
     }
 }
@@ -64,24 +67,22 @@ impl WorkspaceConfig {
                 .split_once('=')
                 .ok_or_else(|| format!("invalid --config {assignment:?}: expected KEY=VALUE"))?;
             let key = key.trim();
-            let target = match key {
-                "diagnostics.event-category.enabled" => {
-                    &mut config.diagnostics.event_category.enabled
-                }
-                "diagnostics.event-timeline.enabled" => {
-                    &mut config.diagnostics.event_timeline.enabled
-                }
-                "editing.align-properties" => &mut config.editing.align_properties,
-                _ => return Err(format!("unknown configuration key {key:?}")),
-            };
             // Deserialize exactly one TOML value, never a document assembled from user text.
             let value: toml::Value = value
                 .trim()
                 .parse()
                 .map_err(|error| format!("invalid value for {key}: {error}"))?;
-            *target = value
-                .as_bool()
-                .ok_or_else(|| format!("{key} must be a boolean"))?;
+            if key == "editing.property-alignment" {
+                config.editing.property_alignment = PropertyAlignmentValue::deserialize(value)
+                    .map_err(|error| format!("invalid value for {key}: {error}"))?;
+                continue;
+            }
+            let target = match key {
+                "diagnostics.event-category.enabled" => &mut config.diagnostics.event_category.enabled,
+                "diagnostics.event-timeline.enabled" => &mut config.diagnostics.event_timeline.enabled,
+                _ => return Err(format!("unknown configuration key {key:?}")),
+            };
+            *target = value.as_bool().ok_or_else(|| format!("{key} must be a boolean"))?;
         }
         Ok(config)
     }
@@ -113,22 +114,16 @@ mod tests {
     }
 
     #[test]
-    fn editing_alignment_defaults_on_and_accepts_file_and_override() {
-        assert!(WorkspaceConfig::parse("", &[]).unwrap().editing.align_properties);
-        let config =
-            WorkspaceConfig::parse("[editing]\nalign-properties = false\n", &[]).unwrap();
-        assert!(!config.editing.align_properties);
-        assert!(!config.editing.declaration_options().align_properties);
-        let config = WorkspaceConfig::parse(
-            "[editing]\nalign-properties = false\n",
-            &["editing.align-properties=true".into()],
-        )
-        .unwrap();
-        assert!(config.editing.align_properties);
-        for source in ["[editing]\nalign = false", "[editing]\nalign-properties = 'no'"] {
-            assert!(WorkspaceConfig::parse(source, &[]).is_err(), "{source}");
+    fn editing_alignment_defaults_to_preserve_and_accepts_file_and_override() {
+        assert_eq!(WorkspaceConfig::parse("", &[]).unwrap().editing.property_alignment, PropertyAlignment::Preserve);
+        let source = "[editing]\nproperty-alignment = 'never'\n";
+        assert_eq!(WorkspaceConfig::parse(source, &[]).unwrap().editing.property_alignment, PropertyAlignment::Never);
+        let config = WorkspaceConfig::parse(source, &["editing.property-alignment='always'".into()]).unwrap();
+        assert_eq!(config.editing.declaration_options().property_alignment, PropertyAlignment::Always);
+        for value in ["true", "1", "'unknown'"] {
+            assert!(WorkspaceConfig::parse(&format!("[editing]\nproperty-alignment = {value}"), &[]).is_err());
+            assert!(WorkspaceConfig::parse("", &[format!("editing.property-alignment={value}")]).is_err());
         }
-        assert!(WorkspaceConfig::parse("", &["editing.align-properties=1".into()]).is_err());
     }
 
     #[test]

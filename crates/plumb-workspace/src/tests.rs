@@ -21,9 +21,9 @@ fn document_task_patch_preserves_body_and_checks_document_dependency_cycles() {
         )
         .unwrap();
     let updated = apply_text_edits(source.into(), edit.document_changes[0].edits.clone()).unwrap();
-    // The new field starts the first root region; the replaced title realigns its own run.
+    // The new field starts the first root region; the replaced title leaves its unaligned run alone.
     assert!(updated.starts_with("`= due 2026-09-22T10:00:00+08:00\n\n`+ task\n"), "{updated}");
-    assert!(updated.contains("`= title   Updated\n`= focused 2026-09-21T09:00:00+08:00--\n"), "{updated}");
+    assert!(updated.contains("`= title Updated\n`= focused 2026-09-21T09:00:00+08:00--\n"), "{updated}");
     assert!(updated.ends_with("Body unchanged.\n\n`- Child\n `+ task\n `@ child\n"));
     let cyclic = workspace.update_task_patch(
         "doc.plumb",
@@ -4378,7 +4378,7 @@ fn recurring_task_status_advances_and_clones_the_task_losslessly() {
         "{edited}"
     );
     assert!(
-        edited.contains("`= focused 2026-01-25T09:00:00+08:00--2026-01-31T10:00:00+08:00\n `= done    2026-01-31T10:00:00+08:00\n"),
+        edited.contains("`= focused 2026-01-25T09:00:00+08:00--2026-01-31T10:00:00+08:00\n `= done 2026-01-31T10:00:00+08:00\n"),
         "{edited}"
     );
     assert!(edited.contains("`- Monthly review\n\n `@ monthly-review-2026-02-28\n\n `+ task\n"), "{edited}");
@@ -4751,10 +4751,10 @@ fn focus_edit_preserves_unrelated_declarations_body_and_subtasks() {
         .unwrap();
     let edited = apply_single_edit(source, &edit);
     for unchanged in [
-        // The new property joins and realigns the direct property run.
-        "`= created  2026-09-01T09:00:00+08:00\n",
+        // The new property joins the existing unaligned run without realigning it.
+        "`= created 2026-09-01T09:00:00+08:00\n",
         "`= priority 3\n",
-        "`= focused  2026-09-20T09:00:00+08:00--\n",
+        "`= focused 2026-09-20T09:00:00+08:00--\n",
         "`note Keep this body\n",
         "`- Child\n",
         "  `@ child\n",
@@ -7284,18 +7284,18 @@ fn editing_settings_follow_the_deepest_root_and_control_property_alignment() {
         apply_single_edit(source, &edit)
     };
     assert!(complete(&workspace).contains("`= done    2026-09-20T11:00:00+08:00\n"));
-    workspace.set_editing_settings("/notes", EditingSettings { align_properties: true });
-    workspace.set_editing_settings("/notes/inner", EditingSettings { align_properties: false });
-    assert!(!workspace.editing_settings("/notes/inner/tasks.plumb").align_properties);
-    assert!(workspace.editing_settings("/notes/other.plumb").align_properties);
-    assert!(workspace.editing_settings("/elsewhere.plumb").align_properties);
+    workspace.set_editing_settings("/notes", EditingSettings { property_alignment: PropertyAlignment::Always });
+    workspace.set_editing_settings("/notes/inner", EditingSettings { property_alignment: PropertyAlignment::Never });
+    assert_eq!(workspace.editing_settings("/notes/inner/tasks.plumb").property_alignment, PropertyAlignment::Never);
+    assert_eq!(workspace.editing_settings("/notes/other.plumb").property_alignment, PropertyAlignment::Always);
+    assert_eq!(workspace.editing_settings("/elsewhere.plumb").property_alignment, PropertyAlignment::Preserve);
     assert!(complete(&workspace).contains(
         "`= created 2026-09-20T09:00:00+08:00\n `= done 2026-09-20T11:00:00+08:00\n"
     ));
     // The policy is not a semantic input: the analyzed revision is untouched.
     assert_eq!(workspace.get("/notes/inner/tasks.plumb").unwrap().revision, generation);
     let clone = workspace.clone();
-    assert!(!clone.editing_settings("/notes/inner/tasks.plumb").align_properties);
+    assert_eq!(clone.editing_settings("/notes/inner/tasks.plumb").property_alignment, PropertyAlignment::Never);
     workspace.clear_editing_settings();
-    assert!(workspace.editing_settings("/notes/inner/tasks.plumb").align_properties);
+    assert_eq!(workspace.editing_settings("/notes/inner/tasks.plumb").property_alignment, PropertyAlignment::Preserve);
 }

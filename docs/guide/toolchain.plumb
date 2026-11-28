@@ -58,17 +58,19 @@
   plumb lsp --config diagnostics.event-category.enabled=true
   plumb check --config diagnostics.event-category.enabled=true --config diagnostics.event-timeline.enabled=true
 
-  同一文件的 editing 表控制写入 property 时是否对齐，默认开启：
+ 同一文件的 editing 表控制 code action、plumb task/event 写入命令与 Web 编辑是否自动对齐相邻属性：
 
  `toml"
   [editing]
-  align-properties = true
+  property-alignment = "preserve"
 
- 开启时，code action、plumb task/event 写入命令与 Web 编辑在新增、修改或删除 `"=" property 后，
-  把同一 owner 下受影响的相邻 property 行按 key 与 value 两列重新对齐；条目、文档根层与新建条目使用相同规则，
-  删除最长的 key 时多余空格也会缩短。只改 id 或 facet 不会对齐。设为 false 时不修改已有行的空格，
-  新 property 只用一个空格分隔 key 与 value。显式 Align arguments 与 plumb fmt 不受该选项影响。
-  plumb lsp 可用 --config editing.align-properties=false 临时覆盖。
+ 默认 preserve：编辑前值的起始显示列一致，编辑后继续对齐；单行、等长 key 和新建属性组也算已对齐。
+  原先未对齐的组不调整已有行的空格。always 总是对齐受影响的组；never 不自动对齐，新写入的属性用单空格。
+  只改 id 或 facet 不触发对齐。显式 Align arguments 与 plumb fmt 不受影响。
+  若用过开发版的 align-properties 布尔项，请移除该项；true 对应 always，false 对应 never。
+
+ `sh"
+  plumb lsp --config 'editing.property-alignment="never"'
 
  优先级为内置默认值、工作区配置、命令行覆盖；同键最后一个 override 生效，不写回配置文件。
   key 使用完整 dotted key，value 使用 TOML 值语法。未知字段、错误类型和无效 TOML 都报错；

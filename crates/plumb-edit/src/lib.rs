@@ -2071,6 +2071,30 @@ fn owned_alignment_columns(block: &OwnedBlock, policy: OwnedAlignmentPolicy<'_>)
     policy(block).filter(|columns| *columns >= 2)
 }
 
+/// The current display column of the second positional element of an eligible
+/// source row. Includes its original indentation and spelling.
+fn source_second_column(
+    parsed: &ParsedDocument,
+    block: &Block,
+    policy: AlignmentPolicy<'_>,
+) -> Option<usize> {
+    let local = block.range();
+    alignment_shape(&parsed.source, block, policy)?;
+    let Block::Parsed(block) = block else { return None };
+    let second = block.content.positional_elements().nth(1)?;
+    let start = parsed.source[..local.start].rfind('\n').map_or(0, |i| i + 1);
+    Some(UnicodeWidthStr::width(&parsed.source[start..inline_range(second).start]))
+}
+
+/// Display column of the second positional element of an eligible owned row,
+/// relative to its head. Sibling rows of the same marker share a prefix.
+pub fn owned_second_column(block: &OwnedBlock, policy: OwnedAlignmentPolicy<'_>) -> Option<usize> {
+    owned_alignment_columns(block, policy)?;
+    let OwnedBlock::Parsed { head, .. } = block else { return None };
+    let second = *owned_positional_indices(head).get(1)?;
+    Some(owned_argument_width(&head[..second]))
+}
+
 /// Align every maximal run of adjacent eligible siblings with equal columns.
 pub fn align_owned_runs(blocks: &mut [OwnedBlock], policy: OwnedAlignmentPolicy<'_>) {
     let mut start = 0;
@@ -2965,7 +2989,7 @@ mod child_order_tests {
                 .replace('\n', newline);
             let document = GreenDocument::parse(&source);
             let owner = green_root_children(&document, &["x"]).unwrap().remove(0).range;
-            let children = green_owner_child_entries(&document, owner.clone(), &["a", "b"]).unwrap();
+            let children = green_owner_child_entries(&document, owner.clone(), &["a", "b"], None).unwrap();
             assert_eq!(children.len(), 4);
             assert!(children[3].block.is_none());
             let edits = edit_green_owner_children(

@@ -19,7 +19,7 @@ pub use declarations::{
 };
 pub use edit::{
     edit_green_declarations, edit_owned_declarations, metadata_associations, with_declarations,
-    DeclarationEdit, DeclarationEditOptions, DeclarationOwner,
+    DeclarationEdit, DeclarationEditOptions, DeclarationOwner, PropertyAlignment,
 };
 pub use root::{green_root_declaration, root_declaration_region};
 pub use sections::{

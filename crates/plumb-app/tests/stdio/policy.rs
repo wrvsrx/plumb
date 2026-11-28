@@ -584,10 +584,13 @@ fn task_code_actions_align_item_and_document_properties_by_root_configuration() 
     configure(&root, "");
     let item = root.join("item.plumb");
     let document = root.join("document.plumb");
+    let ragged = root.join("ragged.plumb");
     let item_text = "`- Ship\n\n `+ task\n\n `= created 2026-09-20T09:00:00+08:00\n";
     let document_text = "`= created 2026-09-20T09:00:00+08:00\n\n`+ task\n\nBody\n";
     std::fs::write(&item, item_text).unwrap();
     std::fs::write(&document, document_text).unwrap();
+    let ragged_text = "`= created 2026-09-20T09:00:00+08:00\n`= priority 1\n\n`+ task\n";
+    std::fs::write(&ragged, ragged_text).unwrap();
     let mut s = LspTestSession::with_args(&[]);
     s.send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,
         "workspaceFolders":[{"uri":uri(&root),"name":"notes"}],
@@ -600,6 +603,7 @@ fn task_code_actions_align_item_and_document_properties_by_root_configuration() 
     s.send(&json!({"jsonrpc":"2.0","id":registration["id"],"result":null}));
     open(&mut s, &item, item_text);
     open(&mut s, &document, document_text);
+    open(&mut s, &ragged, ragged_text);
 
     // Item and document owners use the same aligned property run by default.
     let completed_item = complete_task(&mut s, 2, &item, item_text);
@@ -609,9 +613,12 @@ fn task_code_actions_align_item_and_document_properties_by_root_configuration() 
         assert!(completed.contains("`= done    "), "{completed}");
     }
 
-    configure(&root, "[editing]\nalign-properties = false\n");
+    let preserved = complete_task(&mut s, 4, &ragged, ragged_text);
+    assert!(preserved.starts_with("`= created 2026-09-20T09:00:00+08:00\n`= priority 1\n`= done 2"), "{preserved}");
+
+    configure(&root, "[editing]\nproperty-alignment = 'never'\n");
     watched(&mut s, &root.join(".plumb/config.toml"), 2);
-    let mut id = 4;
+    let mut id = 5;
     let unaligned = loop {
         let completed = complete_task(&mut s, id, &document, document_text);
         if !completed.contains("`= done    ") {

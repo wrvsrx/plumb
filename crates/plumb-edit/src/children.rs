@@ -554,6 +554,7 @@ pub fn green_root_children(
 pub struct GreenChildEntry {
     pub range: Range<usize>,
     pub block: Option<OwnedBlock>,
+    pub second_column: Option<usize>,
 }
 
 /// All direct children of a green parsed owner in source order.
@@ -561,6 +562,7 @@ pub fn green_owner_child_entries(
     document: &GreenDocument,
     owner: Range<usize>,
     markers: &[&str],
+    alignment: Option<AlignmentPolicy<'_>>,
 ) -> Result<Vec<GreenChildEntry>, EditError> {
     let (parsed, local, offset) = green_block_target(document, &owner)?;
     let owner =
@@ -572,6 +574,7 @@ pub fn green_owner_child_entries(
             range: child.range().start + offset..child.range().end + offset,
             block: listed_marker(child, markers)
                 .then(|| OwnedBlock::from_syntax(&parsed.source, child)),
+            second_column: alignment.and_then(|policy| source_second_column(parsed, child, policy)),
         })
         .collect())
 }
@@ -581,6 +584,7 @@ pub fn green_owner_child_entries(
 pub fn green_root_child_entries(
     document: &GreenDocument,
     markers: &[&str],
+    alignment: Option<AlignmentPolicy<'_>>,
 ) -> Result<Vec<GreenChildEntry>, EditError> {
     if !document.is_valid() {
         return Err(EditError::GeneratedInvalid);
@@ -593,6 +597,7 @@ pub fn green_root_child_entries(
                 range: block.range().start + shard.offset()..block.range().end + shard.offset(),
                 block: (matches!(block, Block::Parsed(_)) && listed_marker(block, markers))
                     .then(|| OwnedBlock::from_syntax(&parsed.source, block)),
+                second_column: alignment.and_then(|policy| source_second_column(parsed, block, policy)),
             });
         }
     }

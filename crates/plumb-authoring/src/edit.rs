@@ -10,7 +10,7 @@ use std::ops::Range;
 use plumb_edit::{
     align_owned_blocks, edit_green_owner_children, edit_green_root_children,
     green_owner_child_entries, green_root_child_entries, owned_alignment_run,
-    owned_positional_indices, ranked_child_slot, ChildEdit, ChildRanking, EditError, OwnedBlock,
+    owned_positional_indices, owned_second_column, ranked_child_slot, ChildEdit, ChildRanking, EditError, OwnedBlock,
     OwnedInline, TextEdit,
 };
 use plumb_syntax::GreenDocument;
@@ -107,19 +107,19 @@ impl From<OwnedAttribute> for DeclarationEdit {
     }
 }
 
-/// Caller policy of a declaration transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeclarationEditOptions {
-    /// Realign the property runs affected by property changes (default on).
-    pub align_properties: bool,
+/// Automatic alignment of property runs affected by a declaration edit.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyAlignment {
+    Always,
+    #[default]
+    Preserve,
+    Never,
 }
 
-impl Default for DeclarationEditOptions {
-    fn default() -> Self {
-        Self {
-            align_properties: true,
-        }
-    }
+/// Caller policy of a declaration transaction.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DeclarationEditOptions {
+    pub property_alignment: PropertyAlignment,
 }
 
 /// The owner of a green declaration transaction.
@@ -149,6 +149,7 @@ struct Entry {
     scope: bool,
     /// A property change happened at this entry.
     touched: bool,
+    second_column: Option<usize>,
 }
 
 impl Entry {
@@ -159,6 +160,7 @@ impl Entry {
             current: Some(block),
             scope,
             touched: false,
+            second_column: None,
         }
     }
 
@@ -169,6 +171,7 @@ impl Entry {
             current: None,
             scope,
             touched: false,
+            second_column: None,
         }
     }
 
@@ -270,7 +273,7 @@ impl Transaction<'_> {
                 current: Some(block),
                 scope: true,
                 touched,
-            },
+                second_column: None,            },
         );
         Ok(())
     }
@@ -393,8 +396,8 @@ impl Transaction<'_> {
     }
 
     /// Realign every property run affected by a property change.
-    fn align(&mut self) {
-        if !self.entries.iter().any(|entry| entry.touched) {
+    fn align(&mut self, mode: PropertyAlignment) {
+        if mode == PropertyAlignment::Never || !self.entries.iter().any(|entry| entry.touched) {
             return;
         }
         let live = self
@@ -421,6 +424,18 @@ impl Transaction<'_> {
             let position = live.partition_point(|live| *live < index);
             if entry.current.is_some() {
                 targets.push(position);
+                // A row that becomes ineligible splits its original run.
+                if property_alignment_columns(&sequence[position]).is_none()
+                    && matches!(&entry.kind, Kind::Existing(original)
+                        if owned_second_column(original, &property_alignment_columns).is_some())
+                {
+                    if position > 0 {
+                        targets.push(position - 1);
+                    }
+                    if position + 1 < sequence.len() {
+                        targets.push(position + 1);
+                    }
+                }
             } else {
                 // A removed row: the row now at its position, else the one before.
                 if position < sequence.len() && property_alignment_columns(&sequence[position]).is_some()
@@ -431,8 +446,54 @@ impl Transaction<'_> {
                 }
             }
         }
+        let mut origins = vec![None; self.entries.len()];
+        if mode == PropertyAlignment::Preserve {
+            let mut group = Vec::new();
+            let record = |group: &mut Vec<(usize, usize)>, origins: &mut [Option<bool>]| {
+                if let Some((_, first)) = group.first() {
+                    let aligned = group.iter().all(|(_, column)| column == first);
+                    for (index, _) in group.drain(..) {
+                        origins[index] = Some(aligned);
+                    }
+                }
+            };
+            for (index, entry) in self.entries.iter().enumerate() {
+                match &entry.kind {
+                    Kind::New => continue,
+                    Kind::Existing(block) => {
+                        let column = if entry.range.is_some() {
+                            entry.second_column
+                        } else {
+                            owned_second_column(block, &property_alignment_columns)
+                        };
+                        if let Some(column) = column {
+                            group.push((index, column));
+                            continue;
+                        }
+                    }
+                    Kind::Opaque => {}
+                }
+                record(&mut group, &mut origins);
+            }
+            record(&mut group, &mut origins);
+        }
+        targets.sort_unstable();
+        let mut processed_end = 0;
         for position in targets {
-            align_property_run(&mut sequence, position);
+            if position < processed_end {
+                continue;
+            }
+            let Some((run, columns)) = owned_alignment_run(&sequence, position, &property_alignment_columns) else {
+                continue;
+            };
+            processed_end = run.end;
+            let mut prior = live[run.clone()].iter().filter_map(|index| origins[*index]).peekable();
+            if mode == PropertyAlignment::Always || prior.peek().is_none() || prior.any(|aligned| aligned) {
+                for block in &mut sequence[run.clone()] {
+                    into_first_rest(block);
+                }
+                align_owned_blocks(&mut sequence[run], columns);
+            }
         }
         for (index, block) in live.into_iter().zip(sequence) {
             if !matches!(self.entries[index].kind, Kind::Opaque) {
@@ -476,7 +537,7 @@ fn property_alignment_columns(block: &OwnedBlock) -> Option<usize> {
     else {
         return None;
     };
-    if marker != PROPERTY || !children.is_empty() || head.iter().any(owned_inline_declaration) {
+    if marker != PROPERTY || !children.is_empty() || head.iter().any(|inline| owned_inline_declaration(inline) || matches!(inline, OwnedInline::SoftBreak)) {
         return None;
     }
     let positions = owned_positional_indices(head);
@@ -556,9 +617,7 @@ pub fn edit_owned_declarations(
     for intent in intents {
         transaction.apply(intent)?;
     }
-    if options.align_properties {
-        transaction.align();
-    }
+    transaction.align(options.property_alignment);
     let updated = transaction
         .entries
         .into_iter()
@@ -580,12 +639,21 @@ pub fn edit_green_declarations(
     if !document.is_valid() {
         return Err(EditError::GeneratedInvalid);
     }
+    let property_split = |row: &plumb_syntax::ParsedBlock| {
+        if row.mark.as_ref()?.marker != PROPERTY {
+            return None;
+        }
+        crate::alignment_split(row)
+    };
+    let alignment = (options.property_alignment == PropertyAlignment::Preserve
+        && intents.iter().any(DeclarationEdit::touches_property))
+        .then_some(&property_split as plumb_edit::AlignmentPolicy<'_>);
     match owner {
         DeclarationOwner::Block(range) => {
-            let entries = green_owner_child_entries(document, range.clone(), DECLARATION_MARKERS)?
+            let entries = green_owner_child_entries(document, range.clone(), DECLARATION_MARKERS, alignment)?
                 .into_iter()
                 .map(|child| match child.block {
-                    Some(block) => Entry::existing(Some(child.range), block, true),
+                    Some(block) => Entry { second_column: child.second_column, ..Entry::existing(Some(child.range), block, true) },
                     None => Entry::opaque(child.range, true),
                 })
                 .collect();
@@ -598,9 +666,7 @@ pub fn edit_green_declarations(
             for intent in intents {
                 transaction.apply(intent)?;
             }
-            if options.align_properties {
-                transaction.align();
-            }
+            transaction.align(options.property_alignment);
             let changes = transaction.changes();
             if changes.is_empty() {
                 return Ok(Vec::new());
@@ -616,12 +682,12 @@ pub fn edit_green_declarations(
                 return Err(EditError::InvalidRange);
             }
             let region = region.unwrap_or(0..0);
-            let entries = green_root_child_entries(document, ROOT_MARKERS)?
+            let entries = green_root_child_entries(document, ROOT_MARKERS, alignment)?
                 .into_iter()
                 .map(|child| {
                     let scope = region.start <= child.range.start && child.range.end <= region.end;
                     match child.block {
-                        Some(block) => Entry::existing(Some(child.range), block, scope),
+                        Some(block) => Entry { second_column: child.second_column, ..Entry::existing(Some(child.range), block, scope) },
                         None => Entry::opaque(child.range, scope),
                     }
                 })
@@ -635,9 +701,7 @@ pub fn edit_green_declarations(
             for intent in intents {
                 transaction.apply(intent)?;
             }
-            if options.align_properties {
-                transaction.align();
-            }
+            transaction.align(options.property_alignment);
             let changes = transaction.changes();
             if changes.is_empty() {
                 return Ok(Vec::new());
@@ -666,7 +730,7 @@ pub fn metadata_associations(
         .iter()
         .map(|(key, value)| crate::declarations::association(*key, *value))
         .collect::<Vec<_>>();
-    if options.align_properties && !blocks.is_empty() {
+    if options.property_alignment != PropertyAlignment::Never && !blocks.is_empty() {
         align_property_run(&mut blocks, 0);
     }
     blocks
