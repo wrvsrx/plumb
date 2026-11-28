@@ -74,8 +74,6 @@ try {
         closed.click();
       }
       const groupsOpen = titles();
-      row('Quiet').querySelector('.task-disclosure[aria-expanded="false"]').click();
-      const expanded = titles();
       row('Quiet child').querySelector('.task-row').click();
       await waitFor(() => document.querySelector('#task-panel .focus-task'));
       document.querySelector('#task-panel .focus-task').click();
@@ -88,7 +86,7 @@ try {
       const restored = titles();
       const history = document.querySelector('#task-panel .focus-interval-list');
       const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
-      return { initial, noNext, badge, groupCount, collapsedBadge, collapsedRows, groupsOpen, expanded, focused, newBadge, filesStayedOpen, restored, history: Boolean(history), overflow };
+      return { initial, noNext, badge, groupCount, collapsedBadge, collapsedRows, groupsOpen, focused, newBadge, filesStayedOpen, restored, history: Boolean(history), overflow };
     })()`);
     assert.deepEqual(result.initial, ['Parent', 'Branch', 'Focused']);
     assert.equal(result.noNext, true);
@@ -96,12 +94,11 @@ try {
     assert.equal(result.collapsedBadge, '1 focused');
     assert.equal(result.collapsedRows, 0);
     assert.equal(result.groupCount, 3);
-    assert.deepEqual(result.groupsOpen, ['Parent', 'Branch', 'Focused', 'Quiet', 'Loose', 'Other file']);
-    assert.deepEqual(result.expanded, ['Parent', 'Branch', 'Focused', 'Quiet', 'Quiet child', 'Loose', 'Other file']);
+    assert.deepEqual(result.groupsOpen, ['Parent', 'Branch', 'Focused', 'Quiet', 'Quiet child', 'Loose', 'Other file']);
     assert.ok(result.focused.includes('Quiet child'));
     assert.equal(result.newBadge, '2 focused');
     assert.equal(result.filesStayedOpen, 'true');
-    assert.deepEqual(result.restored, result.expanded);
+    assert.deepEqual(result.restored, result.groupsOpen);
     assert.equal(result.history, true);
     assert.equal(result.overflow, false);
   }

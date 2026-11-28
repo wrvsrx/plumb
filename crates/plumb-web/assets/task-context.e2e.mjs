@@ -91,10 +91,7 @@ try {
     const rows = () => [...document.querySelectorAll('.task-list-item')];
     const row = (id) => rows().find(r => r.dataset.taskKey.endsWith(':' + id));
     const select = (id) => row(id).querySelector('.task-row').click();
-    const file = (path) => [...document.querySelectorAll('.task-document-toggle')]
-      .find((item) => item.querySelector('.task-document-path')?.title === path);
-    const openFile = (path) => file(path)?.querySelector('.task-disclosure[aria-expanded=false]')?.click();
-    window.contextTest = { wait, rows, row, select, openFile };
+    window.contextTest = { wait, rows, row, select };
     const files = document.querySelector('.task-unfocused-files');
     if (rows().length || document.querySelector('.load-more-tasks')) throw new Error('unfocused tasks should not render initially');
     if (!files.textContent.includes('261')) throw new Error('file count is not based on the full result');
@@ -102,9 +99,7 @@ try {
     const requests = [];
     window.fetch = (...args) => { requests.push(args[0]); return originalFetch(...args); };
     files.click();
-    if (!row('task-259') || row('parent')) throw new Error('root expansion must reveal single-task files but not unfold multi-task files');
-    openFile('120.plumb');
-    if (!row('parent') || row('recur') || row('neighbor')) throw new Error('file expansion must leave task descendants folded');
+    if (!row('task-259') || !row('parent') || row('recur') || row('neighbor')) throw new Error('root expansion must follow single-child paths and stop at forks');
     row('parent').querySelector('.task-disclosure[aria-expanded=false]').click();
     if (!row('recur') || !row('neighbor')) throw new Error('parent expansion must only reveal its own children');
     if (!row('task-259') || requests.length) throw new Error('one-level disclosures must use the complete local results');
