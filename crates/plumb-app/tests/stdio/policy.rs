@@ -530,3 +530,100 @@ fn ongoing_event_warning_is_clock_independent_and_clears_on_closure() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+fn apply_lsp_edits(source: &str, edits: &[Value]) -> String {
+    let offset = |position: &Value| {
+        let line = position["line"].as_u64().unwrap() as usize;
+        let start = source
+            .split_inclusive('\n')
+            .take(line)
+            .map(str::len)
+            .sum::<usize>();
+        start + position["character"].as_u64().unwrap() as usize
+    };
+    let mut edits = edits
+        .iter()
+        .map(|edit| {
+            (
+                offset(&edit["range"]["start"])..offset(&edit["range"]["end"]),
+                edit["newText"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut output = source.to_string();
+    for (range, text) in edits {
+        output.replace_range(range, &text);
+    }
+    output
+}
+
+/// Complete the task at line 0 through the quickfix code action.
+fn complete_task(s: &mut LspTestSession, id: i64, path: &Path, source: &str) -> String {
+    s.send(&json!({"jsonrpc":"2.0","id":id,"method":"textDocument/codeAction","params":{
+        "textDocument":{"uri":uri(path)},
+        "range":{"start":{"line":0,"character":3},"end":{"line":0,"character":3}},
+        "context":{"diagnostics":[],"only":["quickfix"]}}}));
+    let response = s.wait_for_response(&json!(id));
+    let action = response["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["title"] == "Complete task")
+        .unwrap_or_else(|| panic!("{response}"))
+        .clone();
+    apply_lsp_edits(
+        source,
+        action["edit"]["documentChanges"][0]["edits"].as_array().unwrap(),
+    )
+}
+
+#[test]
+fn task_code_actions_align_item_and_document_properties_by_root_configuration() {
+    let root = unique_temp_dir();
+    configure(&root, "");
+    let item = root.join("item.plumb");
+    let document = root.join("document.plumb");
+    let item_text = "`- Ship\n\n `+ task\n\n `= created 2026-09-20T09:00:00+08:00\n";
+    let document_text = "`= created 2026-09-20T09:00:00+08:00\n\n`+ task\n\nBody\n";
+    std::fs::write(&item, item_text).unwrap();
+    std::fs::write(&document, document_text).unwrap();
+    let mut s = LspTestSession::with_args(&[]);
+    s.send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,
+        "workspaceFolders":[{"uri":uri(&root),"name":"notes"}],
+        "capabilities":{"workspace":{"workspaceEdit":{"documentChanges":true},
+            "didChangeWatchedFiles":{"dynamicRegistration":true}}}}}));
+    s.wait_for_response(&json!(1));
+    s.send(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+    s.wait_for(|m| m["method"] == "$/progress" && m["params"]["value"]["kind"] == "end");
+    let registration = s.wait_for(|m| m["method"] == "client/registerCapability");
+    s.send(&json!({"jsonrpc":"2.0","id":registration["id"],"result":null}));
+    open(&mut s, &item, item_text);
+    open(&mut s, &document, document_text);
+
+    // Item and document owners use the same aligned property run by default.
+    let completed_item = complete_task(&mut s, 2, &item, item_text);
+    let completed_document = complete_task(&mut s, 3, &document, document_text);
+    for completed in [&completed_item, &completed_document] {
+        assert!(completed.contains("`= created 2026-09-20T09:00:00+08:00\n"), "{completed}");
+        assert!(completed.contains("`= done    "), "{completed}");
+    }
+
+    configure(&root, "[editing]\nalign-properties = false\n");
+    watched(&mut s, &root.join(".plumb/config.toml"), 2);
+    let mut id = 4;
+    let unaligned = loop {
+        let completed = complete_task(&mut s, id, &document, document_text);
+        if !completed.contains("`= done    ") {
+            break completed;
+        }
+        id += 1;
+        assert!(id < 200, "configuration reload was not observed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(unaligned.contains("`= created 2026-09-20T09:00:00+08:00\n`= done 2"), "{unaligned}");
+    let completed_item = complete_task(&mut s, 500, &item, item_text);
+    assert!(completed_item.contains(" `= done 2"), "{completed_item}");
+    stop(s);
+    std::fs::remove_dir_all(root).unwrap();
+}

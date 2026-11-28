@@ -1183,11 +1183,17 @@ fn document_task_actions_use_root_declarations_without_capturing_child_tasks() {
         if document {
             assert!(!text.contains("`- Child"));
             assert!(!text.contains(" `= focused"));
-            // Only the new property is inserted, after the region's last property
-            // and before its facet; existing declarations are not rewritten.
+            // The new property is inserted after the region's last property and
+            // before its facet. Only a shorter key in the same run is realigned.
             assert_eq!(edits.len(), 1);
-            assert_eq!(edits[0]["range"]["start"], edits[0]["range"]["end"]);
-            assert_eq!(edits[0]["range"]["start"]["line"], if line == 0 { 1 } else { 5 });
+            if line == 0 {
+                assert_eq!(edits[0]["range"]["start"]["line"], 0);
+                assert!(text.starts_with("`= title   Project\n`= focused "), "{text}");
+            } else {
+                assert_eq!(edits[0]["range"]["start"], edits[0]["range"]["end"]);
+                assert_eq!(edits[0]["range"]["start"]["line"], 5);
+                assert!(text.contains("`= focused  "), "{text}");
+            }
             assert!(!text.contains("`+ "));
         } else {
             assert!(text.contains(" `= focused"));

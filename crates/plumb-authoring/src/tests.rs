@@ -23,6 +23,145 @@ fn markers(block: &OwnedBlock) -> Vec<String> {
         .collect()
 }
 
+const KEEP: DeclarationEditOptions = DeclarationEditOptions {
+    align_properties: false,
+};
+
+/// The single edit of a green block transaction that keeps existing padding.
+fn block_edit(
+    green: &GreenDocument,
+    owner: Range<usize>,
+    intent: DeclarationEdit,
+) -> Result<Option<TextEdit>, EditError> {
+    let mut edits = edit_green_declarations(green, DeclarationOwner::Block(owner), &[intent], KEEP)?;
+    assert!(edits.len() <= 1, "{edits:?}");
+    Ok(edits.pop())
+}
+
+fn insert_green_block_attribute(
+    green: &GreenDocument,
+    owner: Range<usize>,
+    item: OwnedAttribute,
+) -> Result<TextEdit, EditError> {
+    block_edit(green, owner, item.into()).map(|edit| edit.expect("insert edit"))
+}
+
+fn set_green_declaration(
+    green: &GreenDocument,
+    owner: Range<usize>,
+    declaration: OwnedDeclaration,
+) -> Result<Option<TextEdit>, EditError> {
+    block_edit(green, owner, DeclarationEdit::SetProperty(declaration))
+}
+
+fn remove_green_declaration(
+    green: &GreenDocument,
+    owner: Range<usize>,
+    key: &str,
+) -> Result<Option<TextEdit>, EditError> {
+    block_edit(green, owner, DeclarationEdit::remove_property(key))
+}
+
+fn append_green_declaration_item(
+    green: &GreenDocument,
+    owner: Range<usize>,
+    key: &str,
+    item: &str,
+) -> Result<Option<TextEdit>, EditError> {
+    block_edit(
+        green,
+        owner,
+        DeclarationEdit::AppendPropertyItem {
+            key: key.into(),
+            item: item.into(),
+        },
+    )
+}
+
+fn set_owned_declaration(
+    parsed: &ParsedDocument,
+    owner: Range<usize>,
+    declaration: OwnedDeclaration,
+) -> Result<Option<TextEdit>, EditError> {
+    set_green_declaration(&GreenDocument::parse(parsed.source.clone()), owner, declaration)
+}
+
+fn remove_owned_declaration(
+    parsed: &ParsedDocument,
+    owner: Range<usize>,
+    key: &str,
+) -> Result<Option<TextEdit>, EditError> {
+    remove_green_declaration(&GreenDocument::parse(parsed.source.clone()), owner, key)
+}
+
+fn append_owned_declaration_item(
+    parsed: &ParsedDocument,
+    owner: Range<usize>,
+    key: &str,
+    item: &str,
+) -> Result<Option<TextEdit>, EditError> {
+    append_green_declaration_item(&GreenDocument::parse(parsed.source.clone()), owner, key, item)
+}
+
+fn edit_green_root_declarations(
+    green: &GreenDocument,
+    intents: &[DeclarationEdit],
+) -> Result<Vec<TextEdit>, EditError> {
+    edit_green_declarations(green, DeclarationOwner::Root { cursor: None }, intents, KEEP)
+}
+
+/// Single-intent owned edits in the shape the older tests use.
+trait OwnedEdits: Sized {
+    fn insert_declaration(&mut self, attribute: OwnedAttribute);
+    fn retain_attributes(&mut self, predicate: impl FnMut(&OwnedAttribute) -> bool);
+    fn set_declaration(&mut self, declaration: OwnedDeclaration) -> Result<bool, EditError>;
+    fn append_declaration_item(&mut self, key: &str, item: &str) -> Result<bool, EditError>;
+    fn with_attributes(self, attributes: Vec<OwnedAttribute>) -> Self;
+    fn with_aligned_attributes(self, attributes: Vec<OwnedAttribute>) -> Self;
+}
+
+impl OwnedEdits for OwnedBlock {
+    fn insert_declaration(&mut self, attribute: OwnedAttribute) {
+        edit_owned_declarations(self, &[attribute.into()], DeclarationEditOptions::default())
+            .unwrap();
+    }
+
+    fn retain_attributes(&mut self, mut predicate: impl FnMut(&OwnedAttribute) -> bool) {
+        let removed = self
+            .attributes()
+            .iter()
+            .filter(|attribute| !predicate(attribute))
+            .map(DeclarationEdit::removing)
+            .collect::<Vec<_>>();
+        edit_owned_declarations(self, &removed, DeclarationEditOptions::default()).unwrap();
+    }
+
+    fn set_declaration(&mut self, declaration: OwnedDeclaration) -> Result<bool, EditError> {
+        edit_owned_declarations(self, &[DeclarationEdit::SetProperty(declaration)], KEEP)
+    }
+
+    fn append_declaration_item(&mut self, key: &str, item: &str) -> Result<bool, EditError> {
+        edit_owned_declarations(
+            self,
+            &[DeclarationEdit::AppendPropertyItem {
+                key: key.into(),
+                item: item.into(),
+            }],
+            KEEP,
+        )
+    }
+
+    fn with_attributes(self, attributes: Vec<OwnedAttribute>) -> Self {
+        let intents = attributes.into_iter().map(Into::into).collect::<Vec<_>>();
+        with_declarations(self, &intents, KEEP).unwrap()
+    }
+
+    fn with_aligned_attributes(self, attributes: Vec<OwnedAttribute>) -> Self {
+        let intents = attributes.into_iter().map(Into::into).collect::<Vec<_>>();
+        with_declarations(self, &intents, DeclarationEditOptions::default()).unwrap()
+    }
+}
+
 const FOCUS_CLOSED: &str = "2026-09-20T09:00:00+08:00--2026-09-20T11:00:00+08:00";
 const FOCUS_OPEN: &str = "2026-09-20T14:00:00+08:00--";
 
@@ -317,7 +456,7 @@ fn sequence_declarations_preserve_item_boundaries_in_root_and_owned_edits() {
     let green = plumb_syntax::GreenDocument::parse("Body.\n");
     let edits = edit_green_root_declarations(
         &green,
-        &[RootDeclarationEdit::SetProperty(declaration.clone())],
+        &[DeclarationEdit::SetProperty(declaration.clone())],
     )
     .unwrap();
     let updated = apply_text_edits(green.source().into(), edits).unwrap();
@@ -328,7 +467,7 @@ fn sequence_declarations_preserve_item_boundaries_in_root_and_owned_edits() {
     );
     assert!(edit_green_root_declarations(
         &green,
-        &[RootDeclarationEdit::SetProperty(declaration)]
+        &[DeclarationEdit::SetProperty(declaration)]
     )
     .unwrap()
     .is_empty());
@@ -853,10 +992,13 @@ fn alignment_preserves_empty_arguments_and_escaped_boundary_spaces() {
 
 #[test]
 fn creates_aligned_first_rest_associations() {
-    let metadata = aligned_associations(&[
-        ("title", "Project Guide"),
-        ("created", "2026-08-26T00:00:00+08:00"),
-    ]);
+    let metadata = metadata_associations(
+        &[
+            ("title", "Project Guide"),
+            ("created", "2026-08-26T00:00:00+08:00"),
+        ],
+        DeclarationEditOptions::default(),
+    );
     let formatted = plumb_edit::OwnedDocument { blocks: metadata }.format().unwrap();
     assert_eq!(
         formatted,
@@ -920,15 +1062,17 @@ fn non_property_mutations_do_not_align_existing_runs() {
         .format()
         .unwrap()
         .contains(" `= due tomorrow\n `= priority 20\n"));
-
-    let attributes = owned.attributes();
-    let unaligned = owned.clone().with_attributes(attributes.clone());
-    assert!(unaligned
+    owned.insert_declaration(OwnedAttribute::class("task"));
+    assert!(owned
         .format()
         .unwrap()
         .contains(" `= due tomorrow\n `= priority 20\n"));
-    let aligned = owned.with_aligned_attributes(attributes);
-    assert!(aligned
+
+    let fresh = OwnedBlock::marked("-", "Task").with_aligned_attributes(vec![
+        OwnedAttribute::bare("due", "tomorrow"),
+        OwnedAttribute::bare("priority", "20"),
+    ]);
+    assert!(fresh
         .format()
         .unwrap()
         .contains(" `= due      tomorrow\n `= priority 20\n"));
@@ -1033,8 +1177,8 @@ fn owned_insertion_keeps_id_facet_property_order() {
         "{formatted:?}"
     );
 
-    owned.insert_declaration(OwnedAttribute::id("ignored-duplicate"));
-    assert_eq!(markers(&owned)[..2], ["@ item", "@ ignored-duplicate"]);
+    owned.insert_declaration(OwnedAttribute::id("replaced"));
+    assert_eq!(markers(&owned)[..2], ["@ replaced", "+ task"]);
 }
 
 #[test]
@@ -1103,4 +1247,170 @@ fn source_insertion_places_only_new_bytes_at_the_slot() {
         let edited = apply_text_edits(source.clone(), vec![property]).unwrap();
         assert!(edited.contains(&" `= due      later\n `= wait soon\n\n Body".replace('\n', newline)));
     }
+}
+
+fn transaction(
+    source: &str,
+    owner: DeclarationOwner,
+    intents: &[DeclarationEdit],
+    options: DeclarationEditOptions,
+) -> String {
+    let green = GreenDocument::parse(source);
+    let edits = edit_green_declarations(&green, owner, intents, options).unwrap();
+    assert!(edits.windows(2).all(|pair| pair[0].range.end <= pair[1].range.start));
+    let edited = apply_text_edits(source.to_string(), edits).unwrap();
+    assert!(parse(&edited).is_valid(), "{edited:?}");
+    edited
+}
+
+fn first_block(source: &str) -> DeclarationOwner {
+    DeclarationOwner::Block(parse(source).syntax.blocks[0].range().clone())
+}
+
+fn root() -> DeclarationOwner {
+    DeclarationOwner::Root { cursor: None }
+}
+
+#[test]
+fn property_alignment_is_identical_for_owned_block_and_root_owners() {
+    let insert = [DeclarationEdit::property("created", "now")];
+    let block = "`- Task\n `+ task\n `= due tomorrow\n `= p 1\n";
+    let expected_rows = "`= due     tomorrow\n `= p       1\n `= created now\n";
+    let edited = transaction(block, first_block(block), &insert, DeclarationEditOptions::default());
+    assert!(edited.contains(expected_rows), "{edited:?}");
+
+    let mut owned = OwnedBlock::from_syntax(block, &parse(block).syntax.blocks[0]);
+    assert!(edit_owned_declarations(&mut owned, &insert, DeclarationEditOptions::default()).unwrap());
+    assert!(owned.format().unwrap().contains(expected_rows), "{:?}", owned.format());
+
+    let document = "`= due tomorrow\n`= p 1\n\nBody\n";
+    let edited = transaction(document, root(), &insert, DeclarationEditOptions::default());
+    assert_eq!(edited, "`= due     tomorrow\n`= p       1\n`= created now\n\nBody\n");
+}
+
+#[test]
+fn property_removal_shrinks_alignment_for_every_owner() {
+    let remove = [DeclarationEdit::remove_property("created")];
+    let block = "`- Task\n `= due     tomorrow\n `= created now\n `= p       1\n";
+    assert_eq!(
+        transaction(block, first_block(block), &remove, DeclarationEditOptions::default()),
+        "`- Task\n `= due tomorrow\n `= p   1\n"
+    );
+    let document = "`= due     tomorrow\n`= created now\n`= p       1\n\nBody\n";
+    assert_eq!(
+        transaction(document, root(), &remove, DeclarationEditOptions::default()),
+        "`= due tomorrow\n`= p   1\n\nBody\n"
+    );
+}
+
+#[test]
+fn disabled_alignment_preserves_existing_padding_and_writes_one_space() {
+    let block = "`- Task\n `= due     tomorrow\n `= created now\n";
+    let options = DeclarationEditOptions {
+        align_properties: false,
+    };
+    assert_eq!(
+        transaction(block, first_block(block), &[DeclarationEdit::property("priority", "2")], options),
+        "`- Task\n `= due     tomorrow\n `= created now\n `= priority 2\n"
+    );
+    assert_eq!(
+        transaction(block, first_block(block), &[DeclarationEdit::remove_property("created")], options),
+        "`- Task\n `= due     tomorrow\n"
+    );
+    let document = "`= title  Plan\n`= owner  me\n\nBody\n";
+    assert_eq!(
+        transaction(document, root(), &[DeclarationEdit::property("done", "now")], options),
+        "`= title  Plan\n`= owner  me\n`= done now\n\nBody\n"
+    );
+    let metadata = metadata_associations(&[("title", "Plan"), ("created", "now")], options);
+    assert_eq!(
+        OwnedDocument { blocks: metadata }.format().unwrap(),
+        "`= title Plan\n`= created now\n"
+    );
+}
+
+#[test]
+fn aligned_transactions_are_fixed_points_of_align_arguments() {
+    for (source, owner, cursor_text) in [
+        (
+            "`- Task\n\n `= title My Note\n `= p 1\n",
+            first_block("`- Task\n\n `= title My Note\n `= p 1\n"),
+            "p ",
+        ),
+        ("`= title My Note\n`= p 1\n\nBody\n", root(), "p "),
+    ] {
+        let edited = transaction(
+            source,
+            owner,
+            &[DeclarationEdit::property("created", "2026-08-26T00:00:00+08:00")],
+            DeclarationEditOptions::default(),
+        );
+        assert!(edited.contains("title   My Note"), "{edited:?}");
+        let parsed = parse(&edited);
+        let offset = edited.find(cursor_text).unwrap();
+        assert!(crate::align_block_arguments(&parsed, offset).unwrap().is_empty(), "{edited:?}");
+        let formatted = format_green(&GreenDocument::parse(&edited)).unwrap();
+        assert!(formatted.is_empty(), "{edited:?} {formatted:?}");
+    }
+}
+
+#[test]
+fn id_and_facet_changes_never_align_properties() {
+    let block = "`- Task\n `= due tomorrow\n `= priority 1\n";
+    assert_eq!(
+        transaction(
+            block,
+            first_block(block),
+            &[DeclarationEdit::id("task"), DeclarationEdit::facet("task")],
+            DeclarationEditOptions::default()
+        ),
+        "`- Task\n `@ task\n\n `+ task\n\n `= due tomorrow\n `= priority 1\n"
+    );
+    let document = "`= due tomorrow\n`= priority 1\n\nBody\n";
+    assert_eq!(
+        transaction(document, root(), &[DeclarationEdit::facet("task")], DeclarationEditOptions::default()),
+        "`= due tomorrow\n`= priority 1\n\n`+ task\n\nBody\n"
+    );
+}
+
+#[test]
+fn body_blocks_and_facets_break_root_and_block_runs() {
+    let document = "`= a 1\n`= longer 2\n\nBody\n\n`= x 1\n`= y 2\n";
+    assert_eq!(
+        transaction(document, root(), &[DeclarationEdit::property("ab", "3")], DeclarationEditOptions::default()),
+        "`= a      1\n`= longer 2\n`= ab     3\n\nBody\n\n`= x 1\n`= y 2\n"
+    );
+    let block = "`- Task\n `= a 1\n\n `note body\n\n `= x 1\n `= longer 2\n";
+    let edited = transaction(
+        block,
+        first_block(block),
+        &[DeclarationEdit::remove_property("longer")],
+        DeclarationEditOptions::default(),
+    );
+    assert_eq!(edited, "`- Task\n `= a 1\n\n `note body\n\n `= x 1\n");
+}
+
+#[test]
+fn transaction_matching_rules_are_shared_by_all_owners() {
+    for owner_source in ["`- Task\n `= due one\n\n `note x\n\n `= due two\n", "`= due one\n\nx\n\n`= due two\n"] {
+        let green = GreenDocument::parse(owner_source);
+        let owner = if owner_source.starts_with("`- ") {
+            first_block(owner_source)
+        } else {
+            root()
+        };
+        assert_eq!(
+            edit_green_declarations(&green, owner.clone(), &[DeclarationEdit::property("due", "x")], KEEP),
+            Err(EditError::GeneratedInvalid)
+        );
+        let removed = edit_green_declarations(&green, owner, &[DeclarationEdit::remove_property("due")], KEEP)
+            .unwrap();
+        let edited = apply_text_edits(owner_source.to_string(), removed).unwrap();
+        assert!(!edited.contains("due"), "{edited:?}");
+    }
+    let document = GreenDocument::parse("`= title Plan\n");
+    assert_eq!(
+        edit_green_declarations(&document, root(), &[DeclarationEdit::id("x")], KEEP),
+        Err(EditError::GeneratedInvalid)
+    );
 }

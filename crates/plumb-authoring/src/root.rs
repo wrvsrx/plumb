@@ -2,9 +2,8 @@
 use std::ops::Range;
 
 use plumb_edit::{
-    edit_green_root_children, green_root_children, green_root_markers, owned_positional_indices,
-    plain_owned_argument, plain_owned_element, ChildRanking, EditError, OwnedBlock,
-    RootChildEdit, TextEdit,
+    green_root_children, green_root_markers, owned_positional_indices, plain_owned_argument,
+    plain_owned_element, ChildRanking, EditError, OwnedBlock,
 };
 use plumb_syntax::GreenDocument;
 
@@ -12,14 +11,7 @@ use crate::declarations::{
     owned_block_declaration, owned_declaration_key, OwnedDeclaration, FACET, PROPERTY,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RootDeclarationEdit {
-    SetProperty(OwnedDeclaration),
-    RemoveProperty(String),
-    SetFacet { name: String, present: bool },
-}
-
-const ROOT_MARKERS: &[&str] = &[PROPERTY, FACET];
+pub(crate) const ROOT_MARKERS: &[&str] = &[PROPERTY, FACET];
 
 /// Root authoring rank (standard semantics 2.1): the document has no id, and its
 /// head is usually the title property, so properties precede facets.
@@ -37,14 +29,14 @@ fn root_declaration_rank(block: &OwnedBlock) -> Option<u8> {
     }
 }
 
-fn root_ranking() -> ChildRanking<'static> {
+pub(crate) fn root_ranking() -> ChildRanking<'static> {
     ChildRanking {
         markers: ROOT_MARKERS,
         rank: &root_declaration_rank,
     }
 }
 
-fn root_property_key(block: &OwnedBlock) -> Option<String> {
+pub(crate) fn root_property_key(block: &OwnedBlock) -> Option<String> {
     if let OwnedBlock::Parsed {
         marker: Some(marker),
         head,
@@ -61,7 +53,7 @@ fn root_property_key(block: &OwnedBlock) -> Option<String> {
     owned_declaration_key(block)
 }
 
-fn facet_name(block: &OwnedBlock) -> Option<String> {
+pub(crate) fn facet_name(block: &OwnedBlock) -> Option<String> {
     let OwnedBlock::Parsed {
         marker: Some(marker),
         head,
@@ -145,112 +137,35 @@ pub fn root_declaration_region(
     }
 }
 
-/// Apply a declaration transaction against one valid green revision.
-/// Existing body blocks and unrelated declarations retain their exact source bytes.
-/// Duplicate properties cannot be silently overwritten; removal explicitly removes all
-/// declarations with the requested key/facet. New declarations are inserted at the root.
-pub fn edit_green_root_declarations(
-    document: &GreenDocument,
-    intents: &[RootDeclarationEdit],
-) -> Result<Vec<TextEdit>, EditError> {
-    edit_green_root_declarations_at(document, intents, None)
-}
-
-pub fn edit_green_root_declarations_at(
-    document: &GreenDocument,
-    intents: &[RootDeclarationEdit],
-    cursor: Option<usize>,
-) -> Result<Vec<TextEdit>, EditError> {
-    if !document.is_valid() {
-        return Err(EditError::GeneratedInvalid);
-    }
-    let region = root_declaration_region(document, cursor);
-    if cursor.is_some()
-        && region.is_none()
-        && !(cursor == Some(0) && root_declaration_region(document, None).is_none())
-    {
-        return Err(EditError::InvalidRange);
-    }
-    let region = region.unwrap_or(0..0);
-    // (range, original, current); new declarations have no range.
-    let mut declarations = green_root_children(document, ROOT_MARKERS)?
-        .into_iter()
-        .map(|child| (Some(child.range), Some(child.block.clone()), Some(child.block)))
-        .collect::<Vec<_>>();
-    for intent in intents {
-        let matches = declarations
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (_, _, current))| {
-                let block = current.as_ref()?;
-                let matches = match intent {
-                    RootDeclarationEdit::SetProperty(declaration) => {
-                        root_property_key(block).as_deref() == Some(declaration.key.as_str())
-                    }
-                    RootDeclarationEdit::RemoveProperty(key) => {
-                        root_property_key(block).as_deref() == Some(key.as_str())
-                    }
-                    RootDeclarationEdit::SetFacet { name, .. } => {
-                        facet_name(block).as_deref() == Some(name.as_str())
-                    }
-                };
-                matches.then_some(index)
-            })
-            .collect::<Vec<_>>();
-        match intent {
-            RootDeclarationEdit::SetProperty(declaration) => {
-                let replacement = declaration.clone().into_block()?;
-                match matches.as_slice() {
-                    [] => declarations.push((None, None, Some(replacement))),
-                    [index] => {
-                        let existing = declarations[*index].2.as_ref().unwrap();
-                        if owned_block_declaration(existing).as_ref() != Some(declaration) {
-                            declarations[*index].2 = Some(replacement);
-                        }
-                    }
-                    _ => return Err(EditError::GeneratedInvalid),
-                }
-            }
-            RootDeclarationEdit::SetFacet {
-                name,
-                present: true,
-            } => {
-                if name.is_empty() {
-                    return Err(EditError::GeneratedInvalid);
-                }
-                if matches.is_empty() {
-                    let mut block = OwnedBlock::marked(FACET, "");
-                    block.set_head_text_arguments([name]);
-                    declarations.push((None, None, Some(block)));
-                }
-            }
-            RootDeclarationEdit::RemoveProperty(_)
-            | RootDeclarationEdit::SetFacet { present: false, .. } => {
-                for index in matches {
-                    declarations[index].2 = None;
-                }
-            }
-        }
-    }
-    let changes = declarations
-        .into_iter()
-        .filter(|(_, original, current)| original != current)
-        .map(|(range, _, current)| match (range, current) {
-            (None, Some(block)) => RootChildEdit::Insert(block),
-            (Some(range), Some(block)) => RootChildEdit::Replace { range, block },
-            (Some(range), None) => RootChildEdit::Remove(range),
-            (None, None) => unreachable!("new declarations are present"),
-        })
-        .collect::<Vec<_>>();
-    if changes.is_empty() {
-        return Ok(Vec::new());
-    }
-    edit_green_root_children(document, region, &changes, root_ranking())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{edit_green_declarations, DeclarationEdit, DeclarationEditOptions, DeclarationOwner};
+
+    type RootDeclarationEdit = DeclarationEdit;
+
+    /// Placement tests keep existing padding so their expectations stay byte-exact.
+    fn edit_green_root_declarations(
+        document: &GreenDocument,
+        intents: &[DeclarationEdit],
+    ) -> Result<Vec<plumb_edit::TextEdit>, EditError> {
+        edit_green_root_declarations_at(document, intents, None)
+    }
+
+    fn edit_green_root_declarations_at(
+        document: &GreenDocument,
+        intents: &[DeclarationEdit],
+        cursor: Option<usize>,
+    ) -> Result<Vec<plumb_edit::TextEdit>, EditError> {
+        edit_green_declarations(
+            document,
+            DeclarationOwner::Root { cursor },
+            intents,
+            DeclarationEditOptions {
+                align_properties: false,
+            },
+        )
+    }
     use plumb_edit::{apply_text_edits, format_green};
 
     #[test]

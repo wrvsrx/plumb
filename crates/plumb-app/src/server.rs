@@ -679,6 +679,7 @@ impl ServerState {
             .collect::<Vec<_>>();
         self.workers.workspace_changed();
         self.workspace = result.workspace;
+        self.apply_editing_settings();
         for entry in open {
             self.workspace.overlay_document_entry(entry);
         }

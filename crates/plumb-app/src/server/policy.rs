@@ -8,6 +8,7 @@ pub(super) struct PolicyState {
     cache: Arc<std::sync::Mutex<BTreeMap<PathBuf, plumb_workspace::EventPolicyState>>>,
     overrides: Vec<String>,
     settings: BTreeMap<PathBuf, DiagnosticSettings>,
+    editing: BTreeMap<PathBuf, plumb_workspace::EditingSettings>,
     pub(super) diagnostics: HashMap<PathBuf, Vec<LspDiagnostic>>,
     generation: u64,
     running: bool,
@@ -41,20 +42,32 @@ impl ServerState {
     pub(super) fn load_policy_configuration(&mut self) -> Result<(), String> {
         let mut errors = Vec::new();
         self.policy.settings.clear();
+        self.policy.editing.clear();
         for root in &self.roots {
             match WorkspaceConfig::load(root, &self.policy.overrides) {
                 Ok(config) => {
                     self.policy
                         .settings
                         .insert(root.clone(), config.diagnostics);
+                    self.policy.editing.insert(root.clone(), config.editing);
                 }
                 Err(error) => errors.push(error),
             }
         }
+        self.apply_editing_settings();
         if errors.is_empty() {
             Ok(())
         } else {
             Err(errors.join("\n"))
+        }
+    }
+
+    /// Install the per-root editing policy on the current workspace snapshot.
+    /// A root with an invalid configuration edits with defaults.
+    pub(super) fn apply_editing_settings(&mut self) {
+        self.workspace.clear_editing_settings();
+        for (root, settings) in &self.policy.editing {
+            self.workspace.set_editing_settings(root, *settings);
         }
     }
 

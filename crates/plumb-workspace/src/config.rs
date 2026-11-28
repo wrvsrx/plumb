@@ -6,6 +6,30 @@ use std::{io::ErrorKind, path::Path};
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceConfig {
     pub diagnostics: DiagnosticSettings,
+    pub editing: EditingSettings,
+}
+
+/// Authoring policy of semantic edit proposals; not a semantic input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct EditingSettings {
+    pub align_properties: bool,
+}
+
+impl Default for EditingSettings {
+    fn default() -> Self {
+        Self {
+            align_properties: true,
+        }
+    }
+}
+
+impl EditingSettings {
+    pub fn declaration_options(self) -> plumb_authoring::DeclarationEditOptions {
+        plumb_authoring::DeclarationEditOptions {
+            align_properties: self.align_properties,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -47,6 +71,7 @@ impl WorkspaceConfig {
                 "diagnostics.event-timeline.enabled" => {
                     &mut config.diagnostics.event_timeline.enabled
                 }
+                "editing.align-properties" => &mut config.editing.align_properties,
                 _ => return Err(format!("unknown configuration key {key:?}")),
             };
             // Deserialize exactly one TOML value, never a document assembled from user text.
@@ -85,6 +110,25 @@ mod tests {
         assert!(
             config.diagnostics.event_category.enabled && config.diagnostics.event_timeline.enabled
         );
+    }
+
+    #[test]
+    fn editing_alignment_defaults_on_and_accepts_file_and_override() {
+        assert!(WorkspaceConfig::parse("", &[]).unwrap().editing.align_properties);
+        let config =
+            WorkspaceConfig::parse("[editing]\nalign-properties = false\n", &[]).unwrap();
+        assert!(!config.editing.align_properties);
+        assert!(!config.editing.declaration_options().align_properties);
+        let config = WorkspaceConfig::parse(
+            "[editing]\nalign-properties = false\n",
+            &["editing.align-properties=true".into()],
+        )
+        .unwrap();
+        assert!(config.editing.align_properties);
+        for source in ["[editing]\nalign = false", "[editing]\nalign-properties = 'no'"] {
+            assert!(WorkspaceConfig::parse(source, &[]).is_err(), "{source}");
+        }
+        assert!(WorkspaceConfig::parse("", &["editing.align-properties=1".into()]).is_err());
     }
 
     #[test]

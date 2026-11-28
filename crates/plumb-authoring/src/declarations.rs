@@ -3,10 +3,8 @@
 use std::ops::Range;
 
 use plumb_edit::{
-    align_owned_run_at, align_owned_run_near, align_owned_runs, append_owned_last_child,
-    green_owner_children, insert_owned_child, owned_children, owned_positional_indices,
-    plain_owned_argument, plain_owned_element, remove_owned_child, replace_owned_child,
-    ChildRanking, EditError, GreenChild, OwnedBlock, OwnedInline, TextEdit,
+    green_owner_children, owned_children, owned_positional_indices, plain_owned_argument,
+    plain_owned_element, ChildRanking, EditError, GreenChild, OwnedBlock, OwnedInline,
 };
 use plumb_syntax::{GreenDocument, ParsedDocument};
 
@@ -31,27 +29,6 @@ pub fn declaration_ranking() -> ChildRanking<'static> {
     }
 }
 
-fn children_slot(children: &[OwnedBlock], rank: u8) -> usize {
-    plumb_edit::ranked_child_slot(children, rank, declaration_ranking())
-}
-
-/// Owned alignment columns of a direct property row: leaf `=` owners without
-/// inline declaration members align by positional element.
-fn property_columns(block: &OwnedBlock) -> Option<usize> {
-    let OwnedBlock::Parsed {
-        marker: Some(marker),
-        head,
-        ..
-    } = block
-    else {
-        return None;
-    };
-    if marker != PROPERTY || head.iter().any(owned_inline_declaration) {
-        return None;
-    }
-    Some(owned_positional_indices(head).len())
-}
-
 fn padded_association(key: impl Into<String>, value: impl Into<String>) -> OwnedBlock {
     let mut block = OwnedBlock::marked(PROPERTY, "");
     block.set_head_text_arguments([key.into(), value.into()]);
@@ -61,18 +38,6 @@ fn padded_association(key: impl Into<String>, value: impl Into<String>) -> Owned
 /// A property whose key is one positional element and whose value is the rest.
 pub fn association(key: impl Into<String>, value: impl Into<String>) -> OwnedBlock {
     OwnedBlock::first_rest(PROPERTY, key, value)
-}
-
-/// Aligned first/rest properties for freshly authored metadata.
-pub fn aligned_associations(entries: &[(&str, &str)]) -> Vec<OwnedBlock> {
-    let mut blocks = entries
-        .iter()
-        .map(|(key, value)| association(*key, *value))
-        .collect::<Vec<_>>();
-    if blocks.len() >= 2 {
-        plumb_edit::align_owned_blocks(&mut blocks, 2);
-    }
-    blocks
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,85 +198,16 @@ impl OwnedAttribute {
 }
 
 
-/// Declaration access and authoring on owned blocks.
-pub trait Declarations: Sized {
-    /// Replace the declarations with `attributes` in authoring order.
-    fn with_attributes(self, attributes: Vec<OwnedAttribute>) -> Self;
-    /// [`Declarations::with_attributes`] followed by aligning property runs.
-    fn with_aligned_attributes(self, attributes: Vec<OwnedAttribute>) -> Self;
+/// Read access to the direct declarations of an owned block. Writes use the
+/// declaration transaction in [`crate::edit_owned_declarations`].
+pub trait Declarations {
     /// Leaf id, facet and scalar property declarations in source order.
     fn attributes(&self) -> Vec<OwnedAttribute>;
-    /// Keep the leaf declarations accepted by `predicate`.
-    fn retain_attributes(&mut self, predicate: impl FnMut(&OwnedAttribute) -> bool);
-    /// Insert a new declaration at its authoring slot.
-    fn insert_declaration(&mut self, attribute: OwnedAttribute);
-    /// Insert several new declarations, each at its authoring slot.
-    fn insert_declarations(&mut self, attributes: impl IntoIterator<Item = OwnedAttribute>);
     /// The property with `key`, in scalar, list or sequence shape.
     fn declaration(&self, key: &str) -> Option<OwnedDeclaration>;
-    /// Insert or replace the property with `declaration.key`.
-    fn set_declaration(&mut self, declaration: OwnedDeclaration) -> Result<bool, EditError>;
-    /// Remove the first property with `key`.
-    fn remove_declaration(&mut self, key: &str) -> bool;
-    /// Append one item to the property list with `key`.
-    fn append_declaration_item(
-        &mut self,
-        key: &str,
-        item: impl Into<String>,
-    ) -> Result<bool, EditError>;
 }
 
 impl Declarations for OwnedBlock {
-    /// Replace this block's declarations with `attributes`, written in
-    /// authoring order (id, facet, property; stable within a rank).
-    fn with_attributes(self, mut attributes: Vec<OwnedAttribute>) -> Self {
-        attributes.sort_by_key(owned_attribute_rank);
-        match self {
-            Self::Parsed {
-                marker,
-                head,
-                mut children,
-                raw,
-            } => {
-                children.retain(|child| owned_declaration(child).is_none());
-                let mut declarations = attributes
-                    .into_iter()
-                    .map(OwnedAttribute::into_block)
-                    .collect::<Vec<_>>();
-                declarations.append(&mut children);
-                Self::Parsed {
-                    marker,
-                    head,
-                    children: declarations,
-                    raw,
-                }
-            }
-            Self::Verbatim { marker, text } => {
-                if attributes.is_empty() {
-                    Self::Verbatim { marker, text }
-                } else {
-                    Self::Parsed {
-                        marker: marker.or_else(|| Some(RAW_WRAPPER.into())),
-                        head: Vec::new(),
-                        children: attributes
-                            .into_iter()
-                            .map(OwnedAttribute::into_block)
-                            .collect(),
-                        raw: Some(text),
-                    }
-                }
-            }
-        }
-    }
-
-    fn with_aligned_attributes(mut self, attributes: Vec<OwnedAttribute>) -> Self {
-        self = self.with_attributes(attributes);
-        if let Self::Parsed { children, .. } = &mut self {
-            align_owned_runs(children, &property_columns);
-        }
-        self
-    }
-
     fn attributes(&self) -> Vec<OwnedAttribute> {
         match self {
             Self::Parsed { children, .. } => {
@@ -321,55 +217,8 @@ impl Declarations for OwnedBlock {
         }
     }
 
-    fn retain_attributes(&mut self, mut predicate: impl FnMut(&OwnedAttribute) -> bool) {
-        if let Self::Parsed { children, .. } = self {
-            let mut retained = Vec::with_capacity(children.len());
-            let mut removed_property_positions = Vec::new();
-            for child in std::mem::take(children) {
-                let Some(attribute) = owned_declaration(&child) else {
-                    retained.push(child);
-                    continue;
-                };
-                if predicate(&attribute) {
-                    retained.push(child);
-                } else if matches!(attribute, OwnedAttribute::Pair { .. }) {
-                    removed_property_positions.push(retained.len());
-                }
-            }
-            *children = retained;
-            for position in removed_property_positions {
-                align_owned_run_near(children, position, &property_columns);
-            }
-        }
-    }
-
-    /// Insert a new direct declaration at its authoring slot without moving
-    /// existing declarations (standard semantics 2.1).
-    fn insert_declaration(&mut self, attribute: OwnedAttribute) {
-        if let Self::Parsed { children, .. } = self {
-            let align_properties = matches!(attribute, OwnedAttribute::Pair { .. });
-            let index = children_slot(children, owned_attribute_rank(&attribute));
-            children.insert(index, attribute.into_block());
-            if align_properties {
-                align_owned_run_at(children, index, &property_columns);
-            }
-        } else {
-            panic!("anonymous raw blocks have no attributes");
-        }
-    }
-
-    fn insert_declarations(&mut self, attributes: impl IntoIterator<Item = OwnedAttribute>) {
-        for attribute in attributes {
-            self.insert_declaration(attribute);
-        }
-    }
-
     /// Locate a direct `=` declaration by key on this block, covering both the
     /// leaf scalar form and the child-bearing list form.
-    ///
-    /// Returns `None` when the block is not a parsed owner, when no direct `=`
-    /// child carries the key, or when the matching declaration's value shape is
-    /// not a scalar or a list of plain leaf `-` children.
     fn declaration(&self, key: &str) -> Option<OwnedDeclaration> {
         let Self::Parsed { children, .. } = self else {
             return None;
@@ -379,103 +228,18 @@ impl Declarations for OwnedBlock {
             .filter_map(owned_block_declaration)
             .find(|declaration| declaration.key == key)
     }
+}
 
-    /// Insert or replace a direct `=` declaration on this parsed owner.
-    ///
-    /// Setting a value identical to the located declaration is a no-op that
-    /// returns `Ok(false)`. Otherwise a leaf declaration is converted to list
-    /// children or back as the requested value shape requires, and an absent
-    /// declaration is inserted after the last direct declaration child.
-    /// Verbatim blocks cannot own declarations and return `Ok(false)`.
-    fn set_declaration(
-        &mut self,
-        declaration: OwnedDeclaration,
-    ) -> Result<bool, EditError> {
-        let replacement = declaration.clone().into_block()?;
-        let Self::Parsed { children, .. } = self else {
-            return Ok(false);
-        };
-        if let Some(index) = children.iter().position(|child| {
-            owned_declaration_key(child).as_deref() == Some(declaration.key.as_str())
-        }) {
-            let Some(existing) = owned_block_declaration(&children[index]) else {
-                return Err(EditError::GeneratedInvalid);
-            };
-            if existing.value == declaration.value {
-                return Ok(false);
-            }
-            children[index] = replacement;
-            return Ok(true);
-        }
-        let index = children_slot(children, 2);
-        children.insert(index, replacement);
-        Ok(true)
-    }
-
-    /// Remove the first direct `=` declaration carrying `key`, in either the
-    /// leaf or the child-bearing form. Returns whether a declaration was
-    /// removed.
-    fn remove_declaration(&mut self, key: &str) -> bool {
-        let Self::Parsed { children, .. } = self else {
-            return false;
-        };
-        let Some(index) = children
-            .iter()
-            .position(|child| owned_declaration_key(child).as_deref() == Some(key))
-        else {
-            return false;
-        };
-        children.remove(index);
-        true
-    }
-
-    /// Append one authored item to the declaration's list value.
-    ///
-    /// A scalar value is promoted to a two-element list, an existing list keeps
-    /// its items in order, and an absent declaration becomes the single-item
-    /// scalar form. Returns whether the owned tree changed.
-    fn append_declaration_item(
-        &mut self,
-        key: &str,
-        item: impl Into<String>,
-    ) -> Result<bool, EditError> {
-        let item = item.into();
-        if key.is_empty() || item.is_empty() {
-            return Err(EditError::GeneratedInvalid);
-        }
-        let Self::Parsed { children, .. } = self else {
-            return Ok(false);
-        };
-        let Some(index) = children
-            .iter()
-            .position(|child| owned_declaration_key(child).as_deref() == Some(key))
-        else {
-            let replacement = OwnedDeclaration::scalar(key, item).into_block()?;
-            let position =
-                children_slot(children, 2);
-            children.insert(position, replacement);
-            return Ok(true);
-        };
-        let Some(existing) = owned_block_declaration(&children[index]) else {
-            return Err(EditError::GeneratedInvalid);
-        };
-        let value = match existing.value {
-            OwnedDeclarationValue::Scalar(value) => OwnedDeclarationValue::List(vec![value, item]),
-            OwnedDeclarationValue::List(mut items) => {
-                items.push(item);
-                OwnedDeclarationValue::List(items)
-            }
-            OwnedDeclarationValue::Sequence(mut items) => {
-                items.push(item);
-                OwnedDeclarationValue::Sequence(items)
-            }
-        };
-        children[index] = OwnedDeclaration {
-            key: key.to_string(),
-            value,
-        }
-        .into_block()?;
-        Ok(true)
+/// Wrap an anonymous raw block so it can own declarations.
+pub(crate) fn raw_wrapper(block: OwnedBlock) -> OwnedBlock {
+    match block {
+        OwnedBlock::Verbatim { marker, text } => OwnedBlock::Parsed {
+            marker: marker.or_else(|| Some(RAW_WRAPPER.into())),
+            head: Vec::new(),
+            children: Vec::new(),
+            raw: Some(text),
+        },
+        parsed => parsed,
     }
 }
 
@@ -656,14 +420,6 @@ pub(crate) fn owned_declaration_rank(block: &OwnedBlock) -> Option<u8> {
     }
 }
 
-pub(crate) fn owned_attribute_rank(attribute: &OwnedAttribute) -> u8 {
-    match attribute {
-        OwnedAttribute::Id(_) => 0,
-        OwnedAttribute::Class(_) => 1,
-        OwnedAttribute::Pair { .. } => 2,
-    }
-}
-
 
 /// The first direct property child of `owner` carrying `key`.
 fn property_child(children: Vec<GreenChild>, key: &str) -> Option<GreenChild> {
@@ -691,146 +447,6 @@ pub fn green_declaration_at(
 ) -> Result<Option<OwnedDeclaration>, EditError> {
     let children = green_owner_children(document, owner, &[PROPERTY])?;
     Ok(property_child(children, key).and_then(|child| owned_block_declaration(&child.block)))
-}
-
-/// Set a direct property on a parsed owner to a scalar or list value,
-/// converting between the leaf and child-bearing spellings as required.
-///
-/// An existing property is replaced in place; an absent one is inserted at its
-/// authoring slot. Unrelated bytes stay identical. Setting an equal value
-/// returns `Ok(None)`.
-pub fn set_owned_declaration(
-    parsed: &ParsedDocument,
-    owner: Range<usize>,
-    declaration: OwnedDeclaration,
-) -> Result<Option<TextEdit>, EditError> {
-    let replacement = declaration.clone().into_block()?;
-    let children = owned_children(parsed, owner.clone(), &[PROPERTY])?;
-    if let Some(child) = property_child(children, &declaration.key) {
-        let existing = owned_block_declaration(&child.block).ok_or(EditError::GeneratedInvalid)?;
-        if existing.value == declaration.value {
-            return Ok(None);
-        }
-        return replace_owned_child(parsed, child.range, &replacement).map(Some);
-    }
-    insert_owned_child(parsed, owner, &replacement, declaration_ranking()).map(Some)
-}
-
-/// Remove a direct property (leaf or child-bearing) from a parsed owner.
-/// Returns `Ok(None)` when the key is absent, so removal is idempotent.
-pub fn remove_owned_declaration(
-    parsed: &ParsedDocument,
-    owner: Range<usize>,
-    key: &str,
-) -> Result<Option<TextEdit>, EditError> {
-    let children = owned_children(parsed, owner, &[PROPERTY])?;
-    match property_child(children, key) {
-        Some(child) => remove_owned_child(parsed, child.range).map(Some),
-        None => Ok(None),
-    }
-}
-
-/// Append one authored item to a direct property's list value on a parsed
-/// owner: a list gains the item after its last item, a scalar is promoted to a
-/// list, and an absent property becomes the single-item scalar form.
-pub fn append_owned_declaration_item(
-    parsed: &ParsedDocument,
-    owner: Range<usize>,
-    key: &str,
-    item: &str,
-) -> Result<Option<TextEdit>, EditError> {
-    if key.is_empty() || item.is_empty() {
-        return Err(EditError::GeneratedInvalid);
-    }
-    let children = owned_children(parsed, owner.clone(), &[PROPERTY])?;
-    let Some(child) = property_child(children, key) else {
-        return set_owned_declaration(parsed, owner, OwnedDeclaration::scalar(key, item));
-    };
-    let existing = owned_block_declaration(&child.block).ok_or(EditError::GeneratedInvalid)?;
-    match existing.value {
-        OwnedDeclarationValue::Scalar(value) => set_owned_declaration(
-            parsed,
-            owner,
-            OwnedDeclaration::list(key, [value, item.into()]),
-        ),
-        OwnedDeclarationValue::List(_) => {
-            append_owned_last_child(parsed, child.range, &OwnedBlock::marked(LIST_ITEM, item))
-                .map(Some)
-        }
-        OwnedDeclarationValue::Sequence(_) => {
-            append_owned_last_child(parsed, child.range, &OwnedBlock::marked(FACET, item))
-                .map(Some)
-        }
-    }
-}
-
-fn green_owner<'a>(
-    document: &'a GreenDocument,
-    owner: &Range<usize>,
-) -> Result<(&'a ParsedDocument, Range<usize>, usize), EditError> {
-    let shard = document
-        .shard_at(owner.start)
-        .ok_or(EditError::InvalidRange)?;
-    if owner.end > shard.range().end || owner.start > owner.end {
-        return Err(EditError::InvalidRange);
-    }
-    let offset = shard.offset();
-    Ok((
-        shard.shard().parsed(),
-        owner.start - offset..owner.end - offset,
-        offset,
-    ))
-}
-
-fn rebased(edit: Option<TextEdit>, offset: usize) -> Option<TextEdit> {
-    edit.map(|mut edit| {
-        edit.range = edit.range.start + offset..edit.range.end + offset;
-        edit
-    })
-}
-
-/// Set a direct property by key in a green revision.
-pub fn set_green_declaration(
-    document: &GreenDocument,
-    owner: Range<usize>,
-    declaration: OwnedDeclaration,
-) -> Result<Option<TextEdit>, EditError> {
-    let (parsed, local, offset) = green_owner(document, &owner)?;
-    Ok(rebased(set_owned_declaration(parsed, local, declaration)?, offset))
-}
-
-/// Remove a direct property by key in a green revision.
-pub fn remove_green_declaration(
-    document: &GreenDocument,
-    owner: Range<usize>,
-    key: &str,
-) -> Result<Option<TextEdit>, EditError> {
-    let (parsed, local, offset) = green_owner(document, &owner)?;
-    Ok(rebased(remove_owned_declaration(parsed, local, key)?, offset))
-}
-
-/// Append one authored item to a direct property by key in a green revision.
-pub fn append_green_declaration_item(
-    document: &GreenDocument,
-    owner: Range<usize>,
-    key: &str,
-    item: &str,
-) -> Result<Option<TextEdit>, EditError> {
-    let (parsed, local, offset) = green_owner(document, &owner)?;
-    Ok(rebased(
-        append_owned_declaration_item(parsed, local, key, item)?,
-        offset,
-    ))
-}
-
-/// Insert a new direct declaration on a green owner at its authoring slot;
-/// existing declarations keep their bytes and order.
-pub fn insert_green_block_attribute(
-    document: &GreenDocument,
-    owner: Range<usize>,
-    item: OwnedAttribute,
-) -> Result<TextEdit, EditError> {
-    plumb_edit::insert_green_child(document, owner, &item.into_block(), declaration_ranking())
 }
 
 /// The owner an explicit id would be added to.

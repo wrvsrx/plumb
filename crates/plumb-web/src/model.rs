@@ -617,7 +617,7 @@ impl WebWorkspace {
 
     fn from_snapshot(
         root: impl AsRef<Path>,
-        workspace: Workspace,
+        mut workspace: Workspace,
         index_store: Option<SqliteSemanticStore>,
         documents: BTreeMap<PathBuf, Arc<SourceDocument>>,
         revision: u64,
@@ -629,6 +629,9 @@ impl WebWorkspace {
                 root.display()
             ));
         }
+        // Web writes follow the same root editing policy as LSP and CLI.
+        let config = plumb_workspace::WorkspaceConfig::load(&root, &[])?;
+        workspace.set_editing_settings(&root, config.editing);
 
         let note_records = workspace
             .search_records(

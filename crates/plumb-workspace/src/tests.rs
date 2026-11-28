@@ -21,9 +21,9 @@ fn document_task_patch_preserves_body_and_checks_document_dependency_cycles() {
         )
         .unwrap();
     let updated = apply_text_edits(source.into(), edit.document_changes[0].edits.clone()).unwrap();
-    assert!(updated.contains("`= title Updated"));
-    assert!(updated.contains("`= due 2026-09-22T10:00:00+08:00"));
-    assert!(updated.contains("`= focused 2026-09-21T09:00:00+08:00--"));
+    // The new field starts the first root region; the replaced title realigns its own run.
+    assert!(updated.starts_with("`= due 2026-09-22T10:00:00+08:00\n\n`+ task\n"), "{updated}");
+    assert!(updated.contains("`= title   Updated\n`= focused 2026-09-21T09:00:00+08:00--\n"), "{updated}");
     assert!(updated.ends_with("Body unchanged.\n\n`- Child\n `+ task\n `@ child\n"));
     let cyclic = workspace.update_task_patch(
         "doc.plumb",
@@ -890,13 +890,10 @@ fn scans_dot_directories_and_applies_only_workspace_ignore_files() {
     std::fs::remove_dir_all(parent).unwrap();
 }
 
+/// Apply the edits of a single-document proposal.
 fn apply_single_edit(source: &str, operation: &WorkspaceEdit) -> String {
     assert_eq!(operation.document_changes.len(), 1);
-    assert_eq!(operation.document_changes[0].edits.len(), 1);
-    let edit = &operation.document_changes[0].edits[0];
-    let mut edited = source.to_string();
-    edited.replace_range(edit.range.clone(), &edit.new_text);
-    edited
+    apply_text_edits(source.to_string(), operation.document_changes[0].edits.clone()).unwrap()
 }
 
 #[test]
@@ -4754,8 +4751,10 @@ fn focus_edit_preserves_unrelated_declarations_body_and_subtasks() {
         .unwrap();
     let edited = apply_single_edit(source, &edit);
     for unchanged in [
-        "`= created 2026-09-01T09:00:00+08:00\n",
+        // The new property joins and realigns the direct property run.
+        "`= created  2026-09-01T09:00:00+08:00\n",
         "`= priority 3\n",
+        "`= focused  2026-09-20T09:00:00+08:00--\n",
         "`note Keep this body\n",
         "`- Child\n",
         "  `@ child\n",
@@ -4893,7 +4892,7 @@ fn complete_and_cancel_close_focus_in_the_same_revision_edit() {
         assert!(edited.contains(&format!("`= {attribute}")), "{edited}");
         assert!(edited.contains("2026-09-20T11:00:00+08:00"), "{edited}");
         assert!(
-            edited.contains("`= focused 2026-09-20T09:00:00+08:00--2026-09-20T11:00:00+08:00\n"),
+            edited.contains("2026-09-20T09:00:00+08:00--2026-09-20T11:00:00+08:00\n"),
             "{edited}"
         );
         let parsed = parse(&edited);
@@ -4972,7 +4971,7 @@ fn rejected_completion_leaves_focus_history_untouched() {
     assert_eq!(edit.document_changes[0].edits.len(), 1);
     let edited = apply_single_edit(blocked, &edit);
     assert!(
-        edited.contains("`= focused 2026-09-20T09:00:00+08:00--2026-09-20T11:00:00+08:00\n"),
+        edited.contains("`= focused  2026-09-20T09:00:00+08:00--2026-09-20T11:00:00+08:00\n"),
         "{edited}"
     );
 
@@ -6682,7 +6681,7 @@ fn document_task_cursor_region_controls_new_fields_and_preserves_other_regions()
     let marked = apply_document_edit(source.into(), "regions.plumb", 1, edit).unwrap();
     let prefix = "`= title Project\n\n`+ custom\n\n";
     assert!(marked.starts_with(prefix));
-    assert!(marked.contains("`= priority 1\n`= created 2026-09-21T09:00:00+08:00\n\n`+ task"));
+    assert!(marked.contains("`= priority 1\n`= created  2026-09-21T09:00:00+08:00\n\n`+ task"));
     workspace.insert("regions.plumb", 2, marked.clone());
     let edit = workspace
         .focus_document_task_at(
@@ -7265,4 +7264,38 @@ fn edit_operations_never_move_existing_declarations() {
     // The facet precedes the first property; existing disorder stays.
     assert_eq!(ranks, [1, 2, 0, 2], "{converted}");
     assert!(converted.find("`= due").unwrap() < converted.find("`@ odd").unwrap());
+}
+
+#[test]
+fn editing_settings_follow_the_deepest_root_and_control_property_alignment() {
+    let source = "`- Ship\n\n `+ task\n\n `@ ship\n\n `= created 2026-09-20T09:00:00+08:00\n";
+    let mut workspace = Workspace::new();
+    workspace.insert("/notes/inner/tasks.plumb", 1, source);
+    let generation = workspace.get("/notes/inner/tasks.plumb").unwrap().revision;
+    let complete = |workspace: &Workspace| {
+        let edit = workspace
+            .set_task_status_by_id(
+                "/notes/inner/tasks.plumb",
+                "ship",
+                TaskStatus::Done,
+                "2026-09-20T11:00:00+08:00",
+            )
+            .unwrap();
+        apply_single_edit(source, &edit)
+    };
+    assert!(complete(&workspace).contains("`= done    2026-09-20T11:00:00+08:00\n"));
+    workspace.set_editing_settings("/notes", EditingSettings { align_properties: true });
+    workspace.set_editing_settings("/notes/inner", EditingSettings { align_properties: false });
+    assert!(!workspace.editing_settings("/notes/inner/tasks.plumb").align_properties);
+    assert!(workspace.editing_settings("/notes/other.plumb").align_properties);
+    assert!(workspace.editing_settings("/elsewhere.plumb").align_properties);
+    assert!(complete(&workspace).contains(
+        "`= created 2026-09-20T09:00:00+08:00\n `= done 2026-09-20T11:00:00+08:00\n"
+    ));
+    // The policy is not a semantic input: the analyzed revision is untouched.
+    assert_eq!(workspace.get("/notes/inner/tasks.plumb").unwrap().revision, generation);
+    let clone = workspace.clone();
+    assert!(!clone.editing_settings("/notes/inner/tasks.plumb").align_properties);
+    workspace.clear_editing_settings();
+    assert!(workspace.editing_settings("/notes/inner/tasks.plumb").align_properties);
 }

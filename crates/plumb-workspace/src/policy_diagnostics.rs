@@ -161,6 +161,7 @@ impl Workspace {
         Ok(Self {
             derived: self.derived.fork(),
             documents: self.documents.clone(),
+            editing: self.editing.clone(),
             disk_store: self
                 .disk_store
                 .as_ref()

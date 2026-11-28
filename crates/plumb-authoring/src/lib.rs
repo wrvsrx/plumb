@@ -5,24 +5,23 @@
 //! shapes, declaration order, document root metadata regions, explicit id
 //! targets, alignment column splits and legacy structure migrations.
 mod declarations;
+mod edit;
 mod root;
 mod sections;
 #[cfg(test)]
 mod tests;
 
 pub use declarations::{
-    aligned_associations, append_green_declaration_item, append_owned_declaration_item,
     association, declaration_ranking, green_block_attribute_target, green_declaration_at,
-    insert_green_block_attribute, owned_declaration_at, remove_green_declaration,
-    remove_owned_declaration, render_authored_declaration, set_green_declaration,
-    set_owned_declaration, Declarations, GreenBlockAttributeTarget, OwnedAttribute,
-    OwnedDeclaration, OwnedDeclarationValue, OwnedValue, DECLARATION_MARKERS, FACET, ID,
-    LIST_ITEM, PROPERTY,
+    owned_declaration_at, render_authored_declaration, Declarations, GreenBlockAttributeTarget,
+    OwnedAttribute, OwnedDeclaration, OwnedDeclarationValue, OwnedValue, DECLARATION_MARKERS,
+    FACET, ID, LIST_ITEM, PROPERTY,
 };
-pub use root::{
-    edit_green_root_declarations, edit_green_root_declarations_at, green_root_declaration,
-    root_declaration_region, RootDeclarationEdit,
+pub use edit::{
+    edit_green_declarations, edit_owned_declarations, metadata_associations, with_declarations,
+    DeclarationEdit, DeclarationEditOptions, DeclarationOwner,
 };
+pub use root::{green_root_declaration, root_declaration_region};
 pub use sections::{
     canonicalize_structure_markers, migrate_hash_sections, sectionize_imported_headings,
 };

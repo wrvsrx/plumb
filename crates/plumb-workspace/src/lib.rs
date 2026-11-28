@@ -4,7 +4,7 @@ mod indexed_documents;
 mod agenda;
 pub use agenda::*;
 mod config;
-pub use config::{DiagnosticSettings, DiagnosticRuleSettings, WorkspaceConfig};
+pub use config::{DiagnosticSettings, DiagnosticRuleSettings, EditingSettings, WorkspaceConfig};
 mod policy_diagnostics;
 pub use policy_diagnostics::{EventPolicyState, PolicyDiagnostic, PolicyDiagnosticReport};
 use std::collections::{HashMap, HashSet};
@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Timelike};
 use plumb_authoring::{
-    align_green_block_arguments, green_block_attribute_target, insert_green_block_attribute,
-    Declarations, OwnedAttribute,
+    align_green_block_arguments, edit_owned_declarations, green_block_attribute_target,
+    with_declarations, DeclarationEdit, DeclarationEditOptions, Declarations, OwnedAttribute,
 };
 use plumb_edit::{
     append_green_blocks, insert_green_child_blocks, insert_green_top_level_blocks_after,
@@ -682,9 +682,43 @@ pub struct Workspace {
     documents: HashMap<PathBuf, DocumentEntry>,
     disk_store: Option<SqliteSemanticStore>,
     derived: derived::DerivedState,
+    /// Per-root authoring policy; not a semantic input.
+    editing: Arc<Vec<(PathBuf, EditingSettings)>>,
 }
 
 impl Workspace {
+    /// Use `settings` for edit proposals of documents under `root`. The deepest
+    /// configured root containing a document wins; other documents use defaults.
+    pub fn set_editing_settings(&mut self, root: impl AsRef<Path>, settings: EditingSettings) {
+        let root = normalize(root.as_ref());
+        let editing = Arc::make_mut(&mut self.editing);
+        editing.retain(|(existing, _)| *existing != root);
+        editing.push((root, settings));
+        editing.sort_by_key(|(root, _)| std::cmp::Reverse(root.components().count()));
+    }
+
+    pub fn clear_editing_settings(&mut self) {
+        self.editing = Arc::default();
+    }
+
+    /// Carry another snapshot's authoring policy over to this one.
+    pub fn inherit_editing_settings(&mut self, previous: &Self) {
+        self.editing = Arc::clone(&previous.editing);
+    }
+
+    pub fn editing_settings(&self, path: impl AsRef<Path>) -> EditingSettings {
+        let path = normalize(path.as_ref());
+        self.editing
+            .iter()
+            .find(|(root, _)| path.starts_with(root))
+            .map(|(_, settings)| *settings)
+            .unwrap_or_default()
+    }
+
+    fn declaration_options(&self, path: &Path) -> plumb_authoring::DeclarationEditOptions {
+        self.editing_settings(path).declaration_options()
+    }
+
     /// A cheap optimistic store stamp for background composed queries.
     /// Overlay revisions must be guarded separately by the caller.
     pub fn query_store_version(&self) -> Result<Option<(i64, i64)>, WorkspaceQueryError> {
@@ -1926,13 +1960,10 @@ impl Workspace {
             .map(|anchor| anchor.id.value.clone())
             .collect::<HashSet<_>>();
         let id = unique_anchor_id(&target.seed, &reserved);
-        let edit = insert_green_block_attribute(
-            entry.parsed.green(),
-            target.range,
-            OwnedAttribute::id(id),
-        )
-        .map_err(|_| ExplicitIdError::GeneratedInvalid)?;
-        Ok(single_document_edit(entry, path, edit))
+        let edits = self
+            .block_declaration_edits(entry, target.range, &[DeclarationEdit::id(id)])
+            .map_err(|_| ExplicitIdError::GeneratedInvalid)?;
+        Ok(single_document_edits(entry, path, edits))
     }
 
     pub fn anchor_rename_target_at(
@@ -2305,7 +2336,10 @@ impl Workspace {
             return Err(MetadataInsertError::CursorNotAtDocumentStart);
         }
 
-        let metadata = plumb_authoring::aligned_associations(&[("title", title), ("created", created)]);
+        let metadata = plumb_authoring::metadata_associations(
+            &[("title", title), ("created", created)],
+            self.declaration_options(&path),
+        );
         let edit = prepend_green_blocks(entry.parsed.green(), &metadata)
             .map_err(|_| MetadataInsertError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -2343,7 +2377,7 @@ impl Workspace {
             .filter(|entry| entry.parsed.is_valid() && entry.current.is_some())
             .ok_or(EventEditError::StaleOrInvalidDocument)?;
         let current = entry.current.as_ref().expect("current output checked");
-        let event = owned_event(input, &current.output.metadata());
+        let event = owned_event(input, &current.output.metadata(), self.declaration_options(&path));
         let edit = append_green_blocks(entry.parsed.green(), &[event])
             .map_err(|_| EventEditError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -2383,13 +2417,13 @@ impl Workspace {
             inferred_end,
         )?;
         let mut owned = item.block;
-        owned.retain_attributes(
-            |attribute| !matches!(attribute, OwnedAttribute::Class(value) if value == "event"),
-        );
-        owned.insert_declaration(OwnedAttribute::class("event"));
         strip_event_shorthand_prefix(&mut owned)?;
-        owned.insert_declarations(event_attributes(&input, &current.output.metadata()));
-        tasks::set_reference_declaration(&mut owned, "tasks", &input.tasks);
+        edit_owned_declarations(
+            &mut owned,
+            &event_intents(&input, &current.output.metadata()),
+            self.declaration_options(&path),
+        )
+        .map_err(|_| EventShorthandError::GeneratedInvalid)?;
         prepend_event_schedule(&mut owned, &input);
         let event_edit = replace_green_block(entry.parsed.green(), item.range, &owned)
             .map_err(|_| EventShorthandError::GeneratedInvalid)?;
@@ -2417,6 +2451,7 @@ impl Workspace {
         let groups =
             own_green_marked_block_groups(entry.parsed.green(), selection.clone(), &["-", ".", "#"])
                 .map_err(|_| EventShorthandError::StaleOrInvalidDocument)?;
+        let options = self.declaration_options(&path);
         let mut edits = Vec::new();
         let mut converted = 0;
         for mut group in groups {
@@ -2443,9 +2478,8 @@ impl Workspace {
                 if strip_event_shorthand_prefix(owned).is_err() {
                     continue;
                 }
-                owned.insert_declaration(OwnedAttribute::class("event"));
-                owned.insert_declarations(event_attributes(&input, metadata));
-                tasks::set_reference_declaration(owned, "tasks", &input.tasks);
+                edit_owned_declarations(owned, &event_intents(&input, metadata), options)
+                    .map_err(|_| EventShorthandError::GeneratedInvalid)?;
                 prepend_event_schedule(owned, &input);
                 converted += 1;
                 changed = true;
@@ -2490,7 +2524,7 @@ impl Workspace {
         let placement = document_task_placement(entry, placement)?;
         let id = format!("task-{}", uuid::Uuid::new_v4().simple());
         self.validate_authored_task_references(&path, Some(TaskRef { path: path.clone(), id: Some(id.clone()) }), input)?;
-        let task = owned_authored_task(input, &id, timestamp);
+        let task = owned_authored_task(input, &id, timestamp, self.declaration_options(&path));
         let edit = if let Some(parent_range) = &placement.parent {
             let parent_task = entry
                 .current
@@ -2583,7 +2617,7 @@ impl Workspace {
         }
         let moved = own_green_block(entry.parsed.green(), task.range.clone())
             .map_err(|_| TaskAuthoringError::TaskNotFound)?;
-        let moved = update_owned_task(moved, &task, input, timestamp);
+        let moved = update_owned_task(moved, &task, input, timestamp, self.declaration_options(&path));
         self.move_task_owned(entry, path, task.range.clone(), placement, moved)
             .map_err(Into::into)
     }
@@ -2660,7 +2694,7 @@ impl Workspace {
         }
         let owned = own_green_block(entry.parsed.green(), task.range.clone())
             .map_err(|_| TaskAuthoringError::TaskNotFound)?;
-        let owned = update_owned_task(owned, &task, &input, timestamp);
+        let owned = update_owned_task(owned, &task, &input, timestamp, self.declaration_options(&path));
         let edit = replace_green_block(entry.parsed.green(), task.range.clone(), &owned)
             .map_err(|_| TaskAuthoringError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -2804,11 +2838,13 @@ impl Workspace {
         let mut owned = own_green_block(entry.parsed.green(), event.range.clone())
             .map_err(|_| EventEditError::EventNotFound)?;
         set_event_head(&mut owned, input);
-        owned.retain_attributes(|attribute| {
-            !matches!(attribute, OwnedAttribute::Pair { key, .. } if matches!(key.as_str(), "date" | "timezone" | "at" | "start" | "end" | "tasks"))
-        });
-        owned.insert_declarations(event_attributes(input, &current.output.metadata()));
-        tasks::set_reference_declaration(&mut owned, "tasks", &input.tasks);
+        let mut intents = ["at", "start", "end"]
+            .into_iter()
+            .map(DeclarationEdit::remove_property)
+            .collect::<Vec<_>>();
+        intents.extend(event_intents(input, &current.output.metadata()));
+        edit_owned_declarations(&mut owned, &intents, self.declaration_options(&path))
+            .map_err(|_| EventEditError::GeneratedInvalid)?;
         let edit = replace_green_block(entry.parsed.green(), event.range.clone(), &owned)
             .map_err(|_| EventEditError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
@@ -3401,17 +3437,21 @@ fn event_datetime(datetime: DateTime<FixedOffset>) -> String {
     datetime.to_rfc3339_opts(SecondsFormat::Secs, false)
 }
 
-fn event_attributes(input: &EventInput, metadata: &MetadataOutput) -> Vec<OwnedAttribute> {
-    let mut attributes = Vec::new();
+/// The event facet, schedule fields that differ from document metadata, and
+/// task references; fields inherited from metadata are removed.
+fn event_intents(input: &EventInput, metadata: &MetadataOutput) -> Vec<DeclarationEdit> {
+    let mut intents = vec![DeclarationEdit::facet("event")];
     let (date, timezone, _) =
         compact_event_schedule(input).expect("event input is validated before authoring");
-    if metadata_scalar(metadata, "date").as_deref() != Some(&date) {
-        attributes.push(OwnedAttribute::bare("date", date));
+    for (key, value) in [("date", date), ("timezone", timezone)] {
+        intents.push(if metadata_scalar(metadata, key).as_deref() != Some(&value) {
+            DeclarationEdit::property(key, value)
+        } else {
+            DeclarationEdit::remove_property(key)
+        });
     }
-    if metadata_scalar(metadata, "timezone").as_deref() != Some(&timezone) {
-        attributes.push(OwnedAttribute::quoted("timezone", timezone));
-    }
-    attributes
+    intents.push(DeclarationEdit::references("tasks", &input.tasks));
+    intents
 }
 
 fn set_event_head(owned: &mut OwnedBlock, input: &EventInput) {
@@ -3426,12 +3466,14 @@ fn prepend_event_schedule(owned: &mut OwnedBlock, input: &EventInput) {
     owned.prepend_head_text_argument(schedule);
 }
 
-fn owned_event(input: &EventInput, metadata: &MetadataOutput) -> OwnedBlock {
-    let mut attributes = vec![OwnedAttribute::class("event")];
-    attributes.extend(event_attributes(input, metadata));
-    let mut event = OwnedBlock::marked("-", "").with_aligned_attributes(attributes);
+fn owned_event(
+    input: &EventInput,
+    metadata: &MetadataOutput,
+    options: DeclarationEditOptions,
+) -> OwnedBlock {
+    let mut event = with_declarations(OwnedBlock::marked("-", ""), &event_intents(input, metadata), options)
+        .expect("validated event fields have an owned declaration shape");
     set_event_head(&mut event, input);
-    tasks::set_reference_declaration(&mut event, "tasks", &input.tasks);
     event
 }
 
@@ -3622,38 +3664,33 @@ fn prepare_recurring_task_clone(
     owned: &mut OwnedBlock,
     task_paths: &[Vec<usize>],
     context: &RecurringTaskCloneContext<'_>,
-) {
+    options: DeclarationEditOptions,
+) -> Result<(), EditError> {
     let mut task_paths = task_paths.iter().collect::<Vec<_>>();
     task_paths.sort_by_key(|path| std::cmp::Reverse(path.len()));
     for path in task_paths {
-        owned_at_path_mut(owned, path)
-            .expect("plumb-edit returns paths into the owned root")
-            .retain_attributes(persistent_task_attribute);
+        let task = owned_at_path_mut(owned, path).expect("plumb-edit returns paths into the owned root");
+        let mut intents = vec![DeclarationEdit::RemoveId];
+        intents.extend(INSTANCE_TASK_FIELDS.map(DeclarationEdit::remove_property));
+        edit_owned_declarations(task, &intents, options)?;
     }
-
-    owned.insert_declaration(OwnedAttribute::id(context.next_id));
-    owned.insert_declaration(OwnedAttribute::quoted("created", context.timestamp));
-    owned.insert_declaration(OwnedAttribute::quoted("due", context.next_due));
+    let mut intents = vec![
+        DeclarationEdit::id(context.next_id),
+        DeclarationEdit::property("created", context.timestamp),
+        DeclarationEdit::property("due", context.next_due),
+    ];
     if let Some(wait) = context.next_wait {
-        owned.insert_declaration(OwnedAttribute::quoted("wait", wait));
+        intents.push(DeclarationEdit::property("wait", wait));
     }
-    owned.insert_declaration(OwnedAttribute::quoted("recur", context.recur));
-    owned.insert_declaration(OwnedAttribute::quoted(
-        "prev",
-        format!("#{}", context.current_id),
-    ));
+    intents.push(DeclarationEdit::property("recur", context.recur));
+    intents.push(DeclarationEdit::property("prev", format!("#{}", context.current_id)));
+    edit_owned_declarations(owned, &intents, options)?;
+    Ok(())
 }
 
-fn persistent_task_attribute(attribute: &OwnedAttribute) -> bool {
-    match attribute {
-        OwnedAttribute::Id(_) => false,
-        OwnedAttribute::Class(_) => true,
-        OwnedAttribute::Pair { key, .. } => !matches!(
-            key.as_str(),
-            "created" | "due" | "wait" | "done" | "canceled" | "recur" | "prev" | "focused"
-        ),
-    }
-}
+/// Fields owned by one recurring instance; a clone starts without them.
+const INSTANCE_TASK_FIELDS: [&str; 8] =
+    ["created", "due", "wait", "done", "canceled", "recur", "prev", "focused"];
 
 fn unique_task_instance_id(title: &str, datetime: &str, reserved: &HashSet<String>) -> String {
     let slug = slugify(title, "task");

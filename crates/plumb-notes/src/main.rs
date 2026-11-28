@@ -365,8 +365,11 @@ fn load_command_workspace(
         env!("CARGO_PKG_VERSION"),
         &[normalize(root)],
     );
-    let loaded = DiskWorkspace::load(root, (!no_cache).then_some(path.as_path()))
+    let mut loaded = DiskWorkspace::load(root, (!no_cache).then_some(path.as_path()))
         .map_err(|e| e.to_string())?;
+    // Write commands use the root editing policy; reading it validates the file too.
+    let config = plumb_workspace::WorkspaceConfig::load(root, &[])?;
+    loaded.workspace.set_editing_settings(root, config.editing);
     if let Some(warning) = &loaded.cache_warning {
         eprintln!("plumb: warning: {warning}");
     }

@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 use plumb_authoring::{
-    append_green_declaration_item, edit_green_root_declarations, edit_green_root_declarations_at,
-    green_declaration_at, green_root_declaration, set_green_declaration, Declarations,
-    OwnedAttribute, OwnedDeclaration, OwnedDeclarationValue, RootDeclarationEdit,
+    edit_green_declarations, edit_owned_declarations, green_declaration_at,
+    green_root_declaration, with_declarations, DeclarationEdit, DeclarationEditOptions,
+    DeclarationOwner, Declarations, OwnedAttribute, OwnedDeclaration, OwnedDeclarationValue,
 };
 use plumb_edit::{
-    own_deepest_green_marked_block, own_green_block, own_green_block_paths, replace_green_block,
+    own_deepest_green_marked_block, own_green_block_paths,
     replace_green_blocks, OwnedBlock,
 };
 use plumb_semantics::{
@@ -162,19 +162,19 @@ impl Workspace {
         ] {
             if let Some(value) = value {
                 intents.push(match value {
-                    Some(value) => RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar(key, value)),
-                    None => RootDeclarationEdit::RemoveProperty(key.into()),
+                    Some(value) => DeclarationEdit::SetProperty(OwnedDeclaration::scalar(key, value)),
+                    None => DeclarationEdit::RemoveProperty(key.into()),
                 });
             }
         }
         if let Some(depends) = &patch.depends {
             intents.push(match depends.as_slice() {
-                [] => RootDeclarationEdit::RemoveProperty("depends".into()),
-                [reference] => RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar("depends", reference)),
-                references => RootDeclarationEdit::SetProperty(OwnedDeclaration::sequence("depends", references.iter().cloned())),
+                [] => DeclarationEdit::RemoveProperty("depends".into()),
+                [reference] => DeclarationEdit::SetProperty(OwnedDeclaration::scalar("depends", reference)),
+                references => DeclarationEdit::SetProperty(OwnedDeclaration::sequence("depends", references.iter().cloned())),
             });
         }
-        let edits = edit_green_root_declarations(entry.parsed.green(), &intents)
+        let edits = self.root_declaration_edits(entry, &intents, None)
             .map_err(|_| TaskAuthoringError::GeneratedInvalid)?;
         Ok(single_document_edits(entry, path, edits))
     }
@@ -222,16 +222,16 @@ impl Workspace {
                 created = declaration;
             }
         }
-        let mut intents = vec![RootDeclarationEdit::SetFacet {
+        let mut intents = vec![DeclarationEdit::SetFacet {
             name: "task".into(),
             present: true,
         }];
         if created.is_none() {
-            intents.push(RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar(
+            intents.push(DeclarationEdit::SetProperty(OwnedDeclaration::scalar(
                 "created", timestamp,
             )));
         }
-        let edits = edit_green_root_declarations_at(green, &intents, cursor)
+        let edits = self.root_declaration_edits(entry, &intents, cursor)
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
         let revision;
         let valid = if edits.is_empty() {
@@ -260,13 +260,8 @@ impl Workspace {
             .get(&path)
             .filter(|entry| entry.parsed.is_valid() && entry.current.is_some())
             .ok_or(TaskEditError::StaleOrInvalidDocument)?;
-        let edits = edit_green_root_declarations(
-            entry.parsed.green(),
-            &[RootDeclarationEdit::SetFacet {
-                name: "task".into(),
-                present: false,
-            }],
-        )
+        let edits = self
+            .root_declaration_edits(entry, &[DeclarationEdit::remove_facet("task")], None)
         .map_err(|_| TaskEditError::GeneratedInvalid)?;
         Ok(single_document_edits(entry, path, edits))
     }
@@ -571,13 +566,16 @@ impl Workspace {
         {
             return Err(TaskEditError::TaskAlreadyExists);
         }
-        let mut owned = item.block;
-        owned.retain_attributes(
-            |attribute| !matches!(attribute, OwnedAttribute::Class(value) if value == "task"),
-        );
-        owned.insert_declaration(OwnedAttribute::class("task"));
-        owned.insert_declaration(OwnedAttribute::quoted("created", timestamp));
-        let edit = replace_green_block(entry.parsed.green(), item.range, &owned)
+        let edit = self
+            .owned_block_declaration_edit(
+                entry,
+                item.range,
+                item.block,
+                &[
+                    DeclarationEdit::facet("task"),
+                    DeclarationEdit::property("created", timestamp),
+                ],
+            )
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
         Ok(single_document_edit(entry, path, edit))
     }
@@ -618,22 +616,10 @@ impl Workspace {
         if task.created.is_some() {
             return Err(TaskEditError::CreatedAlreadyExists);
         }
-        if task.owner == TaskOwner::Document {
-            let edits = edit_green_root_declarations(
-                entry.parsed.green(),
-                &[RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar(
-                    "created", timestamp,
-                ))],
-            )
+        let edits = self
+            .task_rewrite_edits(entry, &task, &[DeclarationEdit::property("created", timestamp)], None)
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
-            return Ok(single_document_edits(entry, path, edits));
-        }
-        let mut owned = own_green_block(entry.parsed.green(), task.range.clone())
-            .map_err(|_| TaskEditError::TaskNotFound)?;
-        owned.insert_declaration(OwnedAttribute::quoted("created", timestamp));
-        let edit = replace_green_block(entry.parsed.green(), task.range.clone(), &owned)
-            .map_err(|_| TaskEditError::GeneratedInvalid)?;
-        Ok(single_document_edit(entry, path, edit))
+        Ok(single_document_edits(entry, path, edits))
     }
 
     fn task_status_edit(
@@ -670,35 +656,92 @@ impl Workspace {
         {
             return Err(TaskEditError::TaskBlocked.into());
         }
-        if task.owner == TaskOwner::Document {
-            let mut intents = vec![RootDeclarationEdit::SetProperty(OwnedDeclaration::scalar(
-                status.attribute(),
-                timestamp,
-            ))];
-            if !task.focus_valid() {
-                return Err(TaskEditError::InvalidFocusHistory.into());
-            }
-            if task.has_open_focus_interval() {
-                let existing = green_root_declaration(entry.parsed.green(), "focused")
-                    .map_err(|_| TaskEditError::InvalidFocusHistory)?
-                    .ok_or(TaskEditError::InvalidFocusHistory)?;
-                intents.push(RootDeclarationEdit::SetProperty(closed_focus_declaration(
-                    existing, task, timestamp,
-                )?));
-            }
-            let edits = edit_green_root_declarations_at(entry.parsed.green(), &intents, cursor)
-                .map_err(|_| TaskEditError::GeneratedInvalid)?;
-            return Ok(single_document_edits(entry, path.to_path_buf(), edits));
+        // The closure field and the focus interval end share one transaction, so
+        // the produced proposal carries both in a single revision.
+        let mut intents = vec![DeclarationEdit::property(status.attribute(), timestamp)];
+        if let Some(closed) = closed_focus_intent(entry.parsed.green(), task, timestamp)? {
+            intents.push(closed);
         }
-        let mut owned = own_green_block(entry.parsed.green(), task.range.clone())
-            .map_err(|_| TaskEditError::TaskNotFound)?;
-        owned.insert_declaration(OwnedAttribute::quoted(status.attribute(), timestamp));
-        // The closure field and the focus interval end share one owned rewrite, so
-        // the produced proposal carries both in a single revision edit.
-        close_task_focus(&mut owned, task, timestamp)?;
-        let edit = replace_green_block(entry.parsed.green(), task.range.clone(), &owned)
+        let edits = self
+            .task_rewrite_edits(entry, task, &intents, cursor)
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
-        Ok(single_document_edit(entry, path.to_path_buf(), edit))
+        Ok(single_document_edits(entry, path.to_path_buf(), edits))
+    }
+
+    /// Edit the direct declarations of a document's root.
+    pub(super) fn root_declaration_edits(
+        &self,
+        entry: &DocumentEntry,
+        intents: &[DeclarationEdit],
+        cursor: Option<usize>,
+    ) -> Result<Vec<plumb_edit::TextEdit>, plumb_edit::EditError> {
+        edit_green_declarations(
+            entry.parsed.green(),
+            DeclarationOwner::Root { cursor },
+            intents,
+            self.declaration_options(&entry.path),
+        )
+    }
+
+    /// Edit the direct declarations of one parsed block.
+    pub(super) fn block_declaration_edits(
+        &self,
+        entry: &DocumentEntry,
+        owner: std::ops::Range<usize>,
+        intents: &[DeclarationEdit],
+    ) -> Result<Vec<plumb_edit::TextEdit>, plumb_edit::EditError> {
+        edit_green_declarations(
+            entry.parsed.green(),
+            DeclarationOwner::Block(owner),
+            intents,
+            self.declaration_options(&entry.path),
+        )
+    }
+
+    /// Apply a declaration transaction to an owned block and replace that block
+    /// with its formatted rendering in one edit.
+    pub(super) fn owned_block_declaration_edit(
+        &self,
+        entry: &DocumentEntry,
+        range: std::ops::Range<usize>,
+        mut owned: OwnedBlock,
+        intents: &[DeclarationEdit],
+    ) -> Result<plumb_edit::TextEdit, plumb_edit::EditError> {
+        edit_owned_declarations(&mut owned, intents, self.declaration_options(&entry.path))?;
+        plumb_edit::replace_green_block(entry.parsed.green(), range, &owned)
+    }
+
+    /// Task lifecycle edits: the document root keeps its other bytes, while an
+    /// item task is rewritten and formatted as one complete subtree.
+    fn task_rewrite_edits(
+        &self,
+        entry: &DocumentEntry,
+        task: &TaskRecord,
+        intents: &[DeclarationEdit],
+        cursor: Option<usize>,
+    ) -> Result<Vec<plumb_edit::TextEdit>, plumb_edit::EditError> {
+        match task.owner {
+            TaskOwner::Document => self.root_declaration_edits(entry, intents, cursor),
+            TaskOwner::Item => {
+                let owned = plumb_edit::own_green_block(entry.parsed.green(), task.range.clone())?;
+                self.owned_block_declaration_edit(entry, task.range.clone(), owned, intents)
+                    .map(|edit| vec![edit])
+            }
+        }
+    }
+
+    /// Edit the declarations of a task's owner: the document root or its item.
+    fn task_declaration_edits(
+        &self,
+        entry: &DocumentEntry,
+        task: &TaskRecord,
+        intents: &[DeclarationEdit],
+        cursor: Option<usize>,
+    ) -> Result<Vec<plumb_edit::TextEdit>, plumb_edit::EditError> {
+        match task.owner {
+            TaskOwner::Document => self.root_declaration_edits(entry, intents, cursor),
+            TaskOwner::Item => self.block_declaration_edits(entry, task.range.clone(), intents),
+        }
     }
 
     pub fn set_task_status_by_id(
@@ -888,31 +931,18 @@ impl Workspace {
             }
         }
         let interval = format!("{timestamp}--");
-        if task.owner == TaskOwner::Document {
-            let declaration = match existing {
-                None => OwnedDeclaration::scalar("focused", interval),
-                Some(existing) => {
-                    let mut items = existing
-                        .items()
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>();
-                    items.push(interval);
-                    OwnedDeclaration::list("focused", items)
-                }
-            };
-            let edits = edit_green_root_declarations_at(
-                green,
-                &[RootDeclarationEdit::SetProperty(declaration)],
+        let edits = self
+            .task_declaration_edits(
+                entry,
+                task,
+                &[DeclarationEdit::AppendPropertyItem {
+                    key: "focused".into(),
+                    item: interval,
+                }],
                 cursor,
             )
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
-            return Ok(single_document_edits(entry, path.to_path_buf(), edits));
-        }
-        let edit = append_green_declaration_item(green, task.range.clone(), "focused", &interval)
-            .map_err(|_| TaskEditError::GeneratedInvalid)?
-            .ok_or(TaskEditError::GeneratedInvalid)?;
-        Ok(retain_focus_task(single_document_edit(entry, path.to_path_buf(), edit), path, task))
+        Ok(focus_result(entry, path, task, edits))
     }
 
     fn unfocus_edit(
@@ -934,19 +964,15 @@ impl Workspace {
             .map_err(|_| TaskEditError::InvalidFocusHistory)?
             .ok_or(TaskEditError::InvalidFocusHistory)?;
         let declaration = closed_focus_declaration(existing, task, timestamp)?;
-        if task.owner == TaskOwner::Document {
-            let edits = edit_green_root_declarations_at(
-                green,
-                &[RootDeclarationEdit::SetProperty(declaration)],
+        let edits = self
+            .task_declaration_edits(
+                entry,
+                task,
+                &[DeclarationEdit::SetProperty(declaration)],
                 cursor,
             )
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
-            return Ok(single_document_edits(entry, path.to_path_buf(), edits));
-        }
-        let edit = set_green_declaration(green, task.range.clone(), declaration)
-            .map_err(|_| TaskEditError::GeneratedInvalid)?
-            .ok_or(TaskEditError::GeneratedInvalid)?;
-        Ok(retain_focus_task(single_document_edit(entry, path.to_path_buf(), edit), path, task))
+        Ok(focus_result(entry, path, task, edits))
     }
 
     fn recurring_task_status_edit(
@@ -1013,17 +1039,21 @@ impl Workspace {
             recur: &recur.value,
             current_id: &current_id,
         };
-        prepare_recurring_task_clone(&mut next, &owned.target_paths, &clone_context);
-        // `persistent_task_attribute` drops the leaf `focused` form while cloning.
-        // The child-bearing interval list has no attribute projection, so remove it
-        // explicitly: the next instance starts with no focus history of its own.
-        next.remove_declaration("focused");
+        let options = self.declaration_options(&entry.path);
+        // The next instance starts without ids, closure fields or focus history.
+        prepare_recurring_task_clone(&mut next, &owned.target_paths, &clone_context, options)
+            .map_err(|_| TaskEditError::GeneratedInvalid)?;
 
+        let mut intents = Vec::new();
         if task.id.is_none() {
-            current.insert_declaration(OwnedAttribute::id(current_id));
+            intents.push(DeclarationEdit::id(current_id));
         }
-        current.insert_declaration(OwnedAttribute::quoted(status.attribute(), timestamp));
-        close_task_focus(&mut current, task, timestamp)?;
+        intents.push(DeclarationEdit::property(status.attribute(), timestamp));
+        if let Some(closed) = closed_focus_intent(entry.parsed.green(), task, timestamp)? {
+            intents.push(closed);
+        }
+        edit_owned_declarations(&mut current, &intents, options)
+            .map_err(|_| TaskEditError::GeneratedInvalid)?;
         let edit = replace_green_blocks(entry.parsed.green(), task.range.clone(), &[current, next])
             .map_err(|_| TaskEditError::GeneratedInvalid)?;
         let mut result = single_document_edit(entry, entry.path.clone(), edit);
@@ -1325,31 +1355,45 @@ fn focus_precedes(timestamp: &str, reference: &str) -> bool {
     }
 }
 
-/// End the open focus interval of `task` inside an already owned task subtree.
+/// The intent ending the open focus interval of `task`, if it has one.
 ///
 /// This is how Complete and Cancel stay atomic: the caller writes the closure
-/// field and the interval end through the same owned rewrite. A task without a
-/// `focused` property or without an open interval is left untouched. An
+/// field and the interval end through the same declaration transaction. An
 /// unrepresentable or invalid history and a timestamp that precedes the open
 /// interval's start fail before any edit is produced.
-fn close_task_focus(
-    owned: &mut OwnedBlock,
+fn closed_focus_intent(
+    green: &plumb_syntax::GreenDocument,
     task: &TaskRecord,
     timestamp: &str,
-) -> Result<(), TaskEditError> {
-    if !task.focused.present || !task.has_open_focus_interval() {
-        return Ok(());
-    }
+) -> Result<Option<DeclarationEdit>, TaskEditError> {
     if !task.focus_valid() {
         return Err(TaskEditError::InvalidFocusHistory);
     }
-    let declaration = owned
-        .declaration("focused")
+    if !task.focused.present || !task.has_open_focus_interval() {
+        return Ok(None);
+    }
+    let declaration = task_declaration(green, task, "focused")
+        .map_err(|_| TaskEditError::InvalidFocusHistory)?
         .ok_or(TaskEditError::InvalidFocusHistory)?;
-    owned
-        .set_declaration(closed_focus_declaration(declaration, task, timestamp)?)
-        .map_err(|_| TaskEditError::GeneratedInvalid)?;
-    Ok(())
+    Ok(Some(DeclarationEdit::SetProperty(closed_focus_declaration(
+        declaration,
+        task,
+        timestamp,
+    )?)))
+}
+
+/// Focus edits of an item task also report the retained owner.
+fn focus_result(
+    entry: &DocumentEntry,
+    path: &Path,
+    task: &TaskRecord,
+    edits: Vec<plumb_edit::TextEdit>,
+) -> WorkspaceEdit {
+    let result = single_document_edits(entry, path.to_path_buf(), edits);
+    match task.owner {
+        TaskOwner::Document => result,
+        TaskOwner::Item => retain_focus_task(result, path, task),
+    }
 }
 
 fn task_declaration(
@@ -1454,12 +1498,12 @@ pub(super) fn owned_authored_task(
     input: &TaskAuthoringInput,
     id: &str,
     timestamp: &str,
+    options: DeclarationEditOptions,
 ) -> OwnedBlock {
-    let mut attributes = vec![OwnedAttribute::class("task"), OwnedAttribute::id(id)];
-    append_authored_task_fields(&mut attributes, input, timestamp);
-    let mut owned = OwnedBlock::marked("-", &input.title).with_aligned_attributes(attributes);
-    set_reference_declaration(&mut owned, "depends", &input.depends);
-    owned
+    let mut intents = vec![DeclarationEdit::facet("task"), DeclarationEdit::id(id)];
+    intents.extend(authored_task_field_intents(input, timestamp));
+    with_declarations(OwnedBlock::marked("-", &input.title), &intents, options)
+        .expect("validated task fields have an owned declaration shape")
 }
 
 pub(super) fn update_owned_task(
@@ -1467,61 +1511,42 @@ pub(super) fn update_owned_task(
     task: &TaskRecord,
     input: &TaskAuthoringInput,
     timestamp: &str,
+    options: DeclarationEditOptions,
 ) -> OwnedBlock {
     owned.set_head_text(&input.title);
-    owned.retain_attributes(|attribute| {
-        !matches!(attribute, OwnedAttribute::Pair { key, .. }
-            if matches!(key.as_str(), "created" | "due" | "wait" | "recur" | "prev" | "depends" | "priority"))
-    });
-    let mut attributes = Vec::new();
-    append_authored_task_fields(
-        &mut attributes,
+    let intents = authored_task_field_intents(
         input,
         task.created
             .as_ref()
             .map_or(timestamp, |created| created.value.as_str()),
     );
-    owned.insert_declarations(attributes);
-    set_reference_declaration(&mut owned, "depends", &input.depends);
+    edit_owned_declarations(&mut owned, &intents, options)
+        .expect("validated task fields have an owned declaration shape");
     owned
 }
 
-fn append_authored_task_fields(
-    attributes: &mut Vec<OwnedAttribute>,
+/// Every authored task field: present values are set in place, absent ones removed.
+fn authored_task_field_intents(
     input: &TaskAuthoringInput,
     default_created: &str,
-) {
-    attributes.push(OwnedAttribute::quoted(
+) -> Vec<DeclarationEdit> {
+    let mut intents = vec![DeclarationEdit::property(
         "created",
         input.created.as_deref().unwrap_or(default_created),
-    ));
+    )];
+    let priority = input.priority.map(|priority| priority.to_string());
     for (key, value) in [
         ("due", input.due.as_deref()),
         ("wait", input.wait.as_deref()),
         ("recur", input.recur.as_deref()),
         ("prev", input.prev.as_deref()),
+        ("priority", priority.as_deref()),
     ] {
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
-            attributes.push(OwnedAttribute::quoted(key, value));
-        }
+        intents.push(match value.filter(|value| !value.is_empty()) {
+            Some(value) => DeclarationEdit::property(key, value),
+            None => DeclarationEdit::remove_property(key),
+        });
     }
-    if let Some(priority) = input.priority {
-        attributes.push(OwnedAttribute::bare("priority", priority.to_string()));
-    }
-}
-
-/// Values have already passed task/event reference validation.
-pub(super) fn set_reference_declaration(owned: &mut OwnedBlock, key: &str, values: &[String]) {
-    owned.remove_declaration(key);
-    let declaration = match values {
-        [] => return,
-        [value] => {
-            owned.insert_declaration(OwnedAttribute::quoted(key, value));
-            return;
-        }
-        values => OwnedDeclaration::sequence(key, values.iter().cloned()),
-    };
-    owned
-        .set_declaration(declaration)
-        .expect("validated reference values have an owned declaration shape");
+    intents.push(DeclarationEdit::references("depends", &input.depends));
+    intents
 }

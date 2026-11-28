@@ -21,6 +21,7 @@ impl Workspace {
             documents: Default::default(),
             disk_store: Some(store),
             derived: Default::default(),
+            editing: Default::default(),
         }
     }
 
@@ -38,6 +39,7 @@ impl Workspace {
             documents: self.documents.clone(),
             disk_store: Some(store),
             derived: self.derived.fork(),
+            editing: self.editing.clone(),
         }
     }
 
