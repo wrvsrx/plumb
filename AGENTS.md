@@ -30,6 +30,15 @@ User-facing material lives in `docs/guide/`; project direction lives in
 `docs/project/`; completed design discussion lives in `docs/history/` and does
 not override the references above.
 
+## Consistent behavior over special cases
+
+Prefer one rule for cases that share the same semantics. Before adding a
+case-specific fix, identify the underlying distinction and check whether an
+existing rule can be generalized or reused across equivalent cases. Avoid
+ad hoc exceptions based on a particular entry point, node type, or example
+unless the specification requires different behavior. Document and test the
+reason for any necessary exception; keep unrelated behavior out of the change.
+
 ## Specification-driven development
 
 For every behavior change, update the authoritative specification before
