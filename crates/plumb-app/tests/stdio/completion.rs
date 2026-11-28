@@ -1084,7 +1084,7 @@ fn completes_recursive_direct_members() {
     let root = unique_temp_dir();
     std::fs::create_dir_all(&root).unwrap();
     let document = root.join("direct-completion.plumb");
-    let source = "`- Work\n\n `+ task\n\n `= pr\n\n`->{x target `={t}}\n";
+    let source = "`- Work\n\n `+ task\n\n `= pr\n\n`->{x target `={t}}\n\n`= pri\n\n`+ task\n";
     std::fs::write(&document, source).unwrap();
     let root_uri = lsp_types::Url::from_directory_path(&root).unwrap();
     let document_uri = lsp_types::Url::from_file_path(&document).unwrap();
@@ -1120,7 +1120,14 @@ fn completes_recursive_direct_members() {
                 "position": { "line": 6, "character": 19 }
             }
         }),
-        json!({ "jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null }),
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "textDocument/completion",
+            "params": {
+                "textDocument": { "uri": document_uri },
+                "position": { "line": 8, "character": 6 }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": null }),
         json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
     ];
 
@@ -1133,6 +1140,13 @@ fn completes_recursive_direct_members() {
         .unwrap();
     assert_eq!(priority["textEdit"]["newText"], "`= priority ${1:0}");
     assert!(response(&output, 3)["result"].is_null());
+    let root_priority = &response(&output, 4)["result"][0];
+    assert_eq!(root_priority["label"], "priority");
+    assert_eq!(root_priority["textEdit"]["newText"], "`= priority ${1:0}");
+    assert_eq!(root_priority["textEdit"]["range"], json!({
+        "start": { "line": 8, "character": 0 },
+        "end": { "line": 8, "character": 6 }
+    }));
     std::fs::remove_dir_all(root).unwrap();
 }
 

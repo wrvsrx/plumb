@@ -121,10 +121,22 @@ pub fn attribute_completion_context(
     document: &ParsedDocument,
     offset: usize,
 ) -> Option<AttributeCompletionContext> {
+    let mut context = local_attribute_completion_context(document, offset)?;
+    if let Some((_, prefix)) = root_category_context(&document.syntax.blocks, &document.source, offset) {
+        push_document_task_completions(&mut context, prefix, document.syntax.blocks.iter().map(|block| (block, 0, document)));
+    }
+    Some(context)
+}
+
+fn local_attribute_completion_context(
+    document: &ParsedDocument,
+    offset: usize,
+) -> Option<AttributeCompletionContext> {
     if offset > document.source.len() || !document.source.is_char_boundary(offset) {
         return None;
     }
     let mut context = root_category_context(&document.syntax.blocks, &document.source, offset)
+        .map(|(context, _)| context)
         .or_else(|| attribute_context_in_blocks(&document.syntax.blocks, &document.source, offset));
     if let Some(tags) = crate::tags::attribute_context(document, offset) {
         if let Some(context) = &mut context {
@@ -145,14 +157,19 @@ pub fn green_attribute_completion_context(
     let mut context = green_completion_context(
         document,
         offset,
-        attribute_completion_context,
+        local_attribute_completion_context,
         |context, delta| shift_range(&mut context.replace, delta),
     )?;
     let shard = document.shard_at(offset)?;
     let local = offset.checked_sub(shard.offset())?;
-    if root_category_context(&shard.shard().parsed().syntax.blocks,
-        &shard.shard().parsed().source, local).is_some()
+    if let Some((_, prefix)) = root_category_context(&shard.shard().parsed().syntax.blocks,
+        &shard.shard().parsed().source, local)
     {
+        push_document_task_completions(&mut context, prefix, document.shards().flat_map(|view| {
+            let parsed = view.shard().parsed();
+            let start = view.offset();
+            parsed.syntax.blocks.iter().map(move |block| (block, start, parsed))
+        }));
         let duplicate = document.shards().any(|view| {
             view.shard().parsed().syntax.blocks.iter().any(|block| {
                 category_declaration(block) && match block {
@@ -182,7 +199,7 @@ fn category_declaration(block: &Block) -> bool {
             .is_some_and(|element| element.plain_text() == "event-category")
 }
 
-fn root_category_context(blocks: &[Block], source: &str, offset: usize) -> Option<AttributeCompletionContext> {
+fn root_category_context<'a>(blocks: &[Block], source: &'a str, offset: usize) -> Option<(AttributeCompletionContext, &'a str)> {
     for block in blocks {
         let Block::Parsed(declaration) = block else { continue; };
         if declaration.mark.as_ref().is_none_or(|mark| mark.marker != "=")
@@ -197,9 +214,52 @@ fn root_category_context(blocks: &[Block], source: &str, offset: usize) -> Optio
         let mut completions = Vec::new();
         push_block_pair_completion(&mut completions, !duplicate && "event-category".starts_with(query),
             "event-category", "agenda accounting category");
-        return Some(AttributeCompletionContext { replace: declaration.range.start..offset, completions });
+        return Some((AttributeCompletionContext { replace: declaration.range.start..offset, completions }, query));
     }
     None
+}
+
+fn push_document_task_completions<'a>(
+    context: &mut AttributeCompletionContext,
+    prefix: &str,
+    roots: impl Iterator<Item = (&'a Block, usize, &'a ParsedDocument)>,
+) {
+    let mut candidates = task_attribute_pairs().map(|(key, detail)| {
+        (key, detail, key != "recur" && key.starts_with(prefix))
+    });
+    if !candidates.iter().any(|(_, _, include)| *include) {
+        return;
+    }
+    let mut document_task = false;
+    for (block, offset, parsed) in roots {
+        let range = block.range();
+        if !document_task && crate::declarations::is_facet(block, "task") {
+            document_task = !parsed.diagnostics.iter().any(|diagnostic| {
+                diagnostic.severity == plumb_syntax::DiagnosticSeverity::Error
+                    && range.start <= diagnostic.range.start
+                    && diagnostic.range.start < range.end
+            });
+        }
+        let Block::Parsed(declaration) = block else { continue; };
+        if range.start + offset == context.replace.start
+            || declaration.mark.as_ref().is_none_or(|mark| mark.marker != "=")
+        {
+            continue;
+        }
+        let Some((key, _, _)) = crate::metadata::direct_property_parts(declaration) else {
+            continue;
+        };
+        for (name, _, include) in &mut candidates {
+            if key == *name {
+                *include = false;
+            }
+        }
+    }
+    if document_task {
+        for (key, detail, include) in candidates {
+            push_block_pair_completion(&mut context.completions, include, key, detail);
+        }
+    }
 }
 
 fn attribute_context_in_blocks(
@@ -1434,6 +1494,32 @@ mod tests {
                 event_title_completion_context(&parse(&source), cursor),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn document_task_property_completion_shares_item_candidates_across_shards() {
+        for (marked, expected) in [
+            ("`= pri|\n\nBody\n\n`+ task\n", Some("`= priority 0")),
+            ("`+ task\n\nBody\n\n`= priority|\n", Some("`= priority 0")),
+            ("`+ task\n\n`- Item\n `= priority 9\n\n`= pri|\n", Some("`= priority 0")),
+            ("`= pri|\n\n`+ task\n\n`= priority 9\n", None),
+            ("`+ task\n\n`= priority\n `- 9\n\n`= pri|\n", None),
+            ("`+ task\n\n`= dep|\n", Some("`= depends ")),
+            ("`+ task\n\n`= rec|\n", None),
+            ("`- Item\n `+ task\n\n`= pri|\n", None),
+            ("`+ task\n `- Invalid facet child\n\n`= pri|\n", None),
+        ] {
+            let (source, cursor) = strip_cursor(marked);
+            let context = attribute_completion_context(&parse(&source), cursor).unwrap();
+            assert_eq!(
+                Some(context.clone()),
+                green_attribute_completion_context(&GreenDocument::parse(&source), cursor),
+                "{marked}"
+            );
+            let edits = context.completions.iter().map(|item| item.new_text.as_str()).collect::<Vec<_>>();
+            assert_eq!(edits, expected.into_iter().collect::<Vec<_>>(), "{marked}");
+            assert_eq!(&source[context.replace][..2], "`=");
         }
     }
 

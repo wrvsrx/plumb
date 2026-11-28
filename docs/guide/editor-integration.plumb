@@ -152,6 +152,8 @@
 
  在条目的直接 property 或 document 根层 metadata 中输入 `"`= " 或 `"`= event-c"，属性名补全会提供 `"event-category"，并把光标留在待填值处。普通条目、task/event 条目和普通文档都支持；同一 owner 已有该声明时不重复建议，文档根层判重不受正文分隔影响。
 
+ 文档根层有 `"`+ task" 时，根层属性也支持任务字段补全。例如输入 `"`= pri" 可补全为 `"`= priority 0"。其它根层声明已有的字段不会重复提示；文档任务不提供 recur 候选。
+
  construct completion 按 marker prefix 与 syntax owner 触发：bare introducer 不提供候选；line-start `"-" 提供
   Task/Event/Link，ordinary inline `"-"/`"->" 只提供 canonical parsed Link。`"->{" 保持 parsed Link template；
   `"->\"" 提供同名 compact verbatim Link。完成后 one-element/two-or-more-element forms分别使用 derived/explicit
