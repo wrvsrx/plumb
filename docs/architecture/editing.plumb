@@ -137,6 +137,12 @@
 
   plumb-edit 的 replace_owned_inline 与 replace_green_inline 接受已有 valid revision、完整 Group/Verbatim owner range 与一个 OwnedInline。edit layer 验证原 owner 存在、渲染 replacement、验证新 revision 的 syntax validity 与 replacement 完整 owner boundary，然后返回唯一 byte edit。green 入口在 owning shard 内验证并 rebase，consumer 不手算 envelope 或 CST replacement。嵌套 replacements 必须通过一次 owned 外层修改或不重叠 batch 完成。其它 source bytes 保持不变，不能为了局部 inline mutation 重写整个 block。这一通用能力可服务 source spelling 转换；显式 semantic-profile migration 见下文，不建立 legacy core parser。
 
+ `# 6.2 Marked head source editing
+
+  通用 head source edit 以 current valid GreenDocument 与确切的 parsed marked block start 定位，不能用落在块中的任意 offset 猜 owner。片段包含 marker 与完整 head（含 continuation），不包含尾部换行、空行分隔、direct declarations 或其他 children。读取时每个 continuation 只移除 owner 的外层列宽，保留相对缩进、inline raw 和其它 source spelling。
+
+  写入只接受从 column zero 开始、marker 不变且无 children 的单个完整 parsed head，可有一个结尾换行；空输入、其它块、缩进不足或 strict syntax error 均拒绝。编辑层使用原 head 的换行风格并恢复外层列宽，只返回 head range 的 byte edit；更新必须在原上下文中保持 owner 与 head 的边界。相同内容不产生编辑。测试涵盖 nested item、CRLF、continuation、inline raw、相邻块、既有 children 与拒绝路径。
+
 `# 7. Alignment
 
  Align arguments 在 current syntax 中对 direct positional element之间的 SpaceRun boundaries操作。列切分由调用方

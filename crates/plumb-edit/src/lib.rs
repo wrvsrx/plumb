@@ -1,4 +1,7 @@
 mod children;
+mod head;
+
+pub use head::{green_marked_head_source, replace_green_marked_head_source, HeadSourceError};
 pub use children::{
     append_green_last_child, append_owned_last_child, edit_green_owner_children,
     edit_green_root_children, green_owner_child_entries, green_owner_children,
