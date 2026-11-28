@@ -75,8 +75,6 @@ try {
       }
       const groupsOpen = titles();
       row('Quiet').querySelector('.task-disclosure[aria-expanded="false"]').click();
-      [...document.querySelectorAll('.task-document-root')].at(-1)
-        .querySelector('.task-disclosure[aria-expanded="false"]').click();
       const expanded = titles();
       row('Quiet child').querySelector('.task-row').click();
       await waitFor(() => document.querySelector('#task-panel .focus-task'));
@@ -98,7 +96,7 @@ try {
     assert.equal(result.collapsedBadge, '1 focused');
     assert.equal(result.collapsedRows, 0);
     assert.equal(result.groupCount, 3);
-    assert.deepEqual(result.groupsOpen, ['Parent', 'Branch', 'Focused', 'Quiet', 'Loose']);
+    assert.deepEqual(result.groupsOpen, ['Parent', 'Branch', 'Focused', 'Quiet', 'Loose', 'Other file']);
     assert.deepEqual(result.expanded, ['Parent', 'Branch', 'Focused', 'Quiet', 'Quiet child', 'Loose', 'Other file']);
     assert.ok(result.focused.includes('Quiet child'));
     assert.equal(result.newBadge, '2 focused');

@@ -135,7 +135,7 @@
 
   Web Tasks 只提供一棵任务树，不提供 Next 页面或 Web next query；CLI / LSP 的 shared next 不受影响。grouped focus presentation 只改变浏览器中的可见性，不产生 authoritative source edits。
 
-  shared task query 按 subtree focused 优先排序；Web Tasks 请求当前筛选完整结果及必要祖先，不分页、不显示 Load more。虚拟根视为 focused 容器，不参与任务身份、计数或筛选。从根沿含 focused task 的分支展开；每个展开路径的节点把无 focused task 的完整 sibling 子树收进一个默认折叠的 Unfocused tasks 分组，根层使用 Unfocused files。没有 focused task 时仍执行相同规则。展开未关注分组不重查询、不生成递归的未关注分组。分组内所有有子节点的展示节点（文件、文档任务、上下文、子任务）按同一规则默认折叠到底；每次展开只显示直接子节点，除非其下已有明确展开状态。例如 Unfocused files 展开后只显示文件，继续展开某个文件才显示其第一层任务或上下文。含 focused 任务的路径仍默认展开。
+  shared task query 按 subtree focused 优先排序；Web Tasks 请求当前筛选完整结果及必要祖先，不分页、不显示 Load more。虚拟根视为 focused 容器，不参与任务身份、计数或筛选。从根沿含 focused task 的分支展开；每个展开路径的节点把无 focused task 的完整 sibling 子树收进一个默认折叠的 Unfocused tasks 分组，根层使用 Unfocused files。没有 focused task 时仍执行相同规则。展开未关注分组不重查询、不生成递归的未关注分组。分组内所有有子节点的展示节点（文件、文档任务、上下文、子任务）按同一规则默认折叠到底；每次展开只显示直接子节点，除非其下已有明确展开状态。例外：未关注文件在当前完整筛选树中恰好只有一个任务时，显示文件后默认展开通往该任务的文件与上下文行；不合并文件与任务行。判定使用快照中已有的子树任务总数，不只看顶层节点。文件有多个任务时仍逐层折叠。手动折叠优先，Unfocused files 本身仍默认折叠；不增加查询或渲染遍历。含 focused 任务的路径仍默认展开。
 
   分组展开后保持原有子树结构和次级排序；手动展开与原有 document/task 折叠状态在当前浏览器 session 的查询刷新间保持，不写文档、不进入 URL。选中隐藏任务会展开包含它的分组与祖先；新 focus 的任务也展开其祖先，但普通刷新不覆盖手动折叠。分组 identity 按 document / parent task 区分，不能用当前行号。列表总数与分组计数描述当前完整筛选结果，不冒充 workspace 总数。
 

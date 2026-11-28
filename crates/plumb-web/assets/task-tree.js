@@ -157,6 +157,9 @@ function taskProjection(tasks) {
     for (const child of parent.children) {
       if (parent !== root) parents.set(child, parent);
       if (child.task) byTask.set(child.task.key, child);
+      // Only a file with one task opens its structural path by default.
+      if (!child.kind && !child.task && child.total === 1 ||
+          child.kind === 'context' && parent.singleTaskPath) child.singleTaskPath = true;
       work.push(child);
     }
   }
@@ -178,7 +181,7 @@ function rowFolded(state, row) {
   const [kind, key] = rowFoldKey(row);
   const manual = kind === 'task' ? state.tasks : kind === 'document' ? state.documents : state.contexts;
   return manual?.has(key) || row.contextKeys?.some((alias) => state.contexts?.has(alias))
-    || (row.focusedCount === 0 && !state.expandedNodes?.has(JSON.stringify([kind, key])));
+    || (row.focusedCount === 0 && !row.singleTaskPath && !state.expandedNodes?.has(JSON.stringify([kind, key])));
 }
 
 export function setTaskRowExpanded(state, row, expanded) {

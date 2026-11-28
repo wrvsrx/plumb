@@ -102,12 +102,11 @@ try {
     const requests = [];
     window.fetch = (...args) => { requests.push(args[0]); return originalFetch(...args); };
     files.click();
-    if (rows().length !== 1 || !file('259.plumb') || row('task-259')) throw new Error('root expansion must only reveal file rows (including the document task)');
+    if (!row('task-259') || row('parent')) throw new Error('root expansion must reveal single-task files but not unfold multi-task files');
     openFile('120.plumb');
     if (!row('parent') || row('recur') || row('neighbor')) throw new Error('file expansion must leave task descendants folded');
     row('parent').querySelector('.task-disclosure[aria-expanded=false]').click();
-    if (!row('recur') || !row('neighbor') || row('task-259')) throw new Error('parent expansion must only reveal its own children');
-    openFile('259.plumb');
+    if (!row('recur') || !row('neighbor')) throw new Error('parent expansion must only reveal its own children');
     if (!row('task-259') || requests.length) throw new Error('one-level disclosures must use the complete local results');
     // The remaining interaction scenarios intentionally use a fully open fixture.
     let disclosure;
