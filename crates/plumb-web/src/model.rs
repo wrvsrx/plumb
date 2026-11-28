@@ -33,6 +33,7 @@ pub struct RetainedFocusTask {
 }
 
 pub(crate) mod detail;
+pub(crate) use mutations::ItemMutationError;
 mod mutations;
 mod query;
 
@@ -488,11 +489,11 @@ pub struct WebWorkspace {
     root: PathBuf,
     workspace: Workspace,
     index_store: Option<SqliteSemanticStore>,
-    documents: BTreeMap<PathBuf, Arc<SourceDocument>>,
+    documents: im::OrdMap<PathBuf, Arc<SourceDocument>>,
     revision: u64,
-    document_ids: BTreeMap<PathBuf, String>,
-    paths_by_document_id: HashMap<String, PathBuf>,
-    titles: HashMap<PathBuf, String>,
+    document_ids: Arc<BTreeMap<PathBuf, String>>,
+    paths_by_document_id: Arc<HashMap<String, PathBuf>>,
+    titles: im::HashMap<PathBuf, String>,
     resource_index: Arc<OnceLock<Result<ResourceIndex, String>>>,
 }
 
@@ -506,10 +507,12 @@ struct SourceDocument {
     materializations: std::sync::atomic::AtomicUsize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 struct ResourceIndex {
-    resources: BTreeMap<PathBuf, ResourceRecord>,
-    resources_by_id: HashMap<String, PathBuf>,
+    resources: im::OrdMap<PathBuf, ResourceRecord>,
+    resources_by_id: im::HashMap<String, PathBuf>,
+    references: im::OrdMap<PathBuf, usize>,
+    source_paths: im::OrdMap<PathBuf, im::OrdSet<PathBuf>>,
 }
 
 impl WebWorkspace {
@@ -560,7 +563,7 @@ impl WebWorkspace {
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
-        let mut documents = BTreeMap::new();
+        let mut documents = im::OrdMap::new();
         for document in batch.documents {
             #[cfg(not(test))]
             let _ = document.cache_hit;
@@ -619,7 +622,7 @@ impl WebWorkspace {
         root: impl AsRef<Path>,
         mut workspace: Workspace,
         index_store: Option<SqliteSemanticStore>,
-        documents: BTreeMap<PathBuf, Arc<SourceDocument>>,
+        documents: im::OrdMap<PathBuf, Arc<SourceDocument>>,
         revision: u64,
     ) -> Result<Self, String> {
         let root = normalize(root.as_ref());
@@ -669,8 +672,8 @@ impl WebWorkspace {
             index_store,
             documents,
             revision,
-            document_ids,
-            paths_by_document_id,
+            document_ids: Arc::new(document_ids),
+            paths_by_document_id: Arc::new(paths_by_document_id),
             titles,
             resource_index: Arc::new(OnceLock::new()),
         })
@@ -736,13 +739,11 @@ impl WebWorkspace {
         index_workspace
             .insert_disk(&path, file_revision, source.clone())
             .map_err(|error| format!("cannot index {}: {error}", path.display()))?;
-        if !index_store
+        let stored = index_store
             .document(&path)
-            .map_err(|e| e.to_string())?
-            .is_some_and(|d| d.valid)
-        {
-            return Err(format!("updated document is invalid: {}", path.display()));
-        }
+            .map_err(|error| error.to_string())?
+            .filter(|document| document.valid)
+            .ok_or_else(|| format!("updated document is invalid: {}", path.display()))?;
         let document = SourceDocument {
             revision: file_revision,
             source: Arc::from(source),
@@ -751,29 +752,24 @@ impl WebWorkspace {
             #[cfg(test)]
             materializations: Default::default(),
         };
-        self.documents.insert(path.clone(), Arc::new(document));
-        self.workspace = self.workspace.with_updated_store(
+        let workspace = self.workspace.with_updated_store(
             index_store
                 .readonly_snapshot()
                 .map_err(|error| error.to_string())?,
         );
+        let resource_index = if let Some(Ok(index)) = self.resource_index.get() {
+            let mut index = index.clone();
+            let inputs = self.resource_paths_for_document(&workspace, &path)?;
+            index.replace_source(&self.root, &path, inputs);
+            OnceLock::from(Ok(index))
+        } else {
+            OnceLock::new()
+        };
+        self.documents.insert(path.clone(), Arc::new(document));
+        self.workspace = workspace;
         self.revision = revision;
-        self.titles = self
-            .workspace
-            .search_records(
-                &self.root,
-                Some(SearchRecordKind::Note),
-                "",
-                usize::MAX,
-                Local::now().fixed_offset(),
-            )
-            .map_err(|error| error.to_string())?
-            .value
-            .items
-            .into_iter()
-            .map(|record| (record.path, record.title))
-            .collect();
-        self.resource_index = Arc::new(OnceLock::new());
+        self.titles.insert(path, stored.title);
+        self.resource_index = Arc::new(resource_index);
         Ok(())
     }
 
@@ -1006,7 +1002,7 @@ impl WebWorkspace {
 
     fn task_documents(&self) -> Result<Vec<WebTaskDocument>, String> {
         let mut documents = Vec::new();
-        for (path, id) in &self.document_ids {
+        for (path, id) in self.document_ids.iter() {
             let Some(document) = self.documents.get(path) else {
                 continue;
             };
@@ -1527,7 +1523,7 @@ impl WebWorkspace {
             .collect::<BTreeMap<_, _>>();
         let mut edges = Vec::new();
         let mut ghost_ids = BTreeMap::<String, String>::new();
-        for (path, source_id) in &self.document_ids {
+        for (path, source_id) in self.document_ids.iter() {
             for link in self
                 .workspace
                 .document_links(path)
@@ -1712,64 +1708,76 @@ impl WebWorkspace {
     }
 
     fn build_resource_index(&self) -> Result<ResourceIndex, String> {
-        let mut paths = BTreeSet::new();
-        let mut resources = BTreeMap::new();
-        let mut resources_by_id = HashMap::new();
-        let canonical_root = self
-            .root
-            .canonicalize()
-            .unwrap_or_else(|_| self.root.clone());
+        let mut index = ResourceIndex::default();
         for path in self.document_ids.keys() {
-            for link in self
-                .workspace
-                .document_links(path)
-                .map_err(|e| e.to_string())?
-                .value
-            {
-                if let ResolvedTarget::File { path } = self
-                    .workspace
-                    .resolve_link(path, &link)
-                    .map_err(|error| error.to_string())?
-                    .value
-                {
-                    paths.insert(path);
+            index.replace_source(&self.root, path, self.resource_paths_for_document(&self.workspace, path)?);
+        }
+        Ok(index)
+    }
+
+    fn resource_paths_for_document(&self, workspace: &Workspace, path: &Path) -> Result<im::OrdSet<PathBuf>, String> {
+        #[cfg(test)]
+        RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.set(reads.get() + 1));
+        let mut paths = im::OrdSet::new();
+        let canonical_root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
+        let mut record = |target: PathBuf| {
+            if let Ok(canonical) = target.canonicalize() {
+                if canonical.starts_with(&canonical_root) && canonical.is_file() {
+                    paths.insert(canonical);
                 }
             }
-            for embed in self
-                .workspace
-                .document_embeds(path)
-                .map_err(|e| e.to_string())?
-                .value
-            {
-                if let ResolvedTarget::File { path } = self.workspace.resolve_embed(path, &embed) {
-                    paths.insert(path);
+        };
+        for link in workspace.document_links(path).map_err(|error| error.to_string())?.value {
+            if let ResolvedTarget::File { path } = workspace.resolve_link(path, &link).map_err(|error| error.to_string())?.value {
+                record(path);
+            }
+        }
+        for embed in workspace.document_embeds(path).map_err(|error| error.to_string())?.value {
+            if let ResolvedTarget::File { path } = workspace.resolve_embed(path, &embed) {
+                record(path);
+            }
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RESOURCE_CONTRIBUTIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ResourceIndex {
+    fn replace_source(&mut self, root: &Path, source: &Path, next: im::OrdSet<PathBuf>) {
+        let old = self.source_paths.get(source).cloned().unwrap_or_default();
+        if old == next {
+            return;
+        }
+        for path in old.iter().filter(|path| !next.contains(*path)) {
+            if let Some(count) = self.references.get_mut(path) {
+                *count -= 1;
+                if *count == 0 {
+                    self.references.remove(path);
+                    if let Some(record) = self.resources.remove(path) {
+                        self.resources_by_id.remove(&record.id);
+                    }
                 }
             }
         }
-        for path in paths {
-            let Ok(canonical) = path.canonicalize() else {
-                continue;
-            };
-            if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
-                continue;
+        for path in next.iter().filter(|path| !old.contains(*path)) {
+            let count = self.references.entry(path.clone()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                let id = opaque_id("r", &display_path(root, path));
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("resource").to_string();
+                self.resources_by_id.insert(id.clone(), path.clone());
+                self.resources.insert(path.clone(), ResourceRecord { id, name, path: path.clone() });
             }
-            let id = opaque_id("r", &display_path(&self.root, &canonical));
-            let record = ResourceRecord {
-                id: id.clone(),
-                name: canonical
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("resource")
-                    .to_string(),
-                path: canonical.clone(),
-            };
-            resources_by_id.insert(id, canonical.clone());
-            resources.insert(canonical, record);
         }
-        Ok(ResourceIndex {
-            resources,
-            resources_by_id,
-        })
+        if next.is_empty() {
+            self.source_paths.remove(source);
+        } else {
+            self.source_paths.insert(source.to_path_buf(), next);
+        }
     }
 }
 
@@ -2031,6 +2039,71 @@ mod tests {
         assert!(second.tasks.iter().all(|t| t.path == "b.plumb"));
         assert!(workspace.documents.values().all(|doc| doc.materializations.load(std::sync::atomic::Ordering::Relaxed) == 0));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reports_a_written_head_when_snapshot_publication_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("note.plumb");
+        std::fs::write(&path, "`- Original\n").unwrap();
+        let mut memory = Workspace::new();
+        memory.insert(&path, 12, "`- Original\n");
+        // A memory-only model cannot publish a refreshed disk snapshot.
+        let mut web = WebWorkspace::from_workspace(root.path(), memory, 1).unwrap();
+        let id = web.document_id(&path).unwrap().to_owned();
+        assert!(matches!(web.save_item_source(&id, 12, 0, "`- Written"),
+            Err(ItemMutationError::WrittenButNotPublished(_))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "`- Written\n");
+        assert_eq!(web.revision(), 1);
+        assert_eq!(web.note(&id).unwrap().unwrap().revision, 12);
+    }
+
+    #[test]
+    fn item_head_refresh_replaces_only_the_changed_resource_contribution() {
+        use std::sync::atomic::Ordering;
+
+        for unrelated in [1, 24] {
+            let root = tempfile::tempdir().unwrap();
+            let note = root.path().join("note.plumb");
+            let other = root.path().join("other-0.plumb");
+            let a = root.path().join("a.png");
+            let b = root.path().join("b.png");
+            std::fs::write(&a, "a").unwrap();
+            std::fs::write(&b, "b").unwrap();
+            for index in 0..unrelated {
+                std::fs::write(root.path().join(format!("other-{index}.plumb")), "`->{a.png}\n").unwrap();
+            }
+            let original = "`# Archive\n   `- `->{a.png}\n    `- Child\n";
+            std::fs::write(&note, original).unwrap();
+            let mut workspace = WebWorkspace::load(root.path()).unwrap();
+            let id = workspace.document_id(&note).unwrap().to_owned();
+            let revision = workspace.documents[&note].revision;
+            let start = original.find("`- `->").unwrap();
+            let resource_names = |workspace: &WebWorkspace| workspace.resources().unwrap().map(|record| record.name.clone()).collect::<Vec<_>>();
+            assert_eq!(resource_names(&workspace), ["a.png"]);
+            let old = workspace.clone();
+            RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.set(0));
+            assert_eq!(resource_names(&workspace), ["a.png"]);
+            for _ in 0..2 {
+                assert_eq!(workspace.item_source(&id, revision, start).unwrap(), "`- `->{a.png}");
+            }
+            assert_eq!(workspace.documents[&note].materializations.load(Ordering::Relaxed), 2);
+            assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 0);
+
+            std::fs::write(&other, "changed unrelated\n").unwrap();
+            workspace.refresh_document(&other, 2).unwrap();
+            assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 1);
+            let (revision, changed) = workspace.save_item_source(&id, revision, start, "`- `->{b.png}").unwrap();
+            assert!(changed);
+            let expected: &[&str] = if unrelated == 1 { &["b.png"] } else { &["a.png", "b.png"] };
+            assert_eq!(resource_names(&workspace), expected);
+            assert_eq!(resource_names(&old), ["a.png"]);
+            assert_eq!(workspace.item_source(&id, revision, start).unwrap(), "`- `->{b.png}");
+            assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 2);
+            assert!(workspace.documents.iter().all(|(path, doc)| path == &note || doc.materializations.load(Ordering::Relaxed) == 0));
+            let cold = WebWorkspace::load(root.path()).unwrap();
+            assert_eq!(resource_names(&cold), expected);
+        }
     }
 
     #[test]

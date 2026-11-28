@@ -2,7 +2,7 @@
 // Requires a built target/debug/plumb and chromium (or PLUMB_E2E_CHROMIUM).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +48,9 @@ try {
   await writeFile(join(root, 'jobs.plumb'), '`= title 找工作\n\n`- 国内\n `- 字节\n  `- 约面试情况确认\n   `+ task\n   `@ interview\n  `- 准备面试\n   `+ task\n   `@ prepare\n `- 腾讯\n  `- 跟进招聘\n   `+ task\n   `@ followup\n`- Empty branch\n');
   await writeFile(join(root, 'event-parent.plumb'), '`= title Event context\n\n`- 2026-11-13T12:00:00Z Context event\n `+ event\n `@ context-event\n `- Follow up meeting\n  `+ task\n  `@ event-child\n');
   await writeFile(join(root, 'other.plumb'), '`= title Ordinary\n\nOther `!{document}.\n');
+  const itemPath = join(root, 'item-editor.plumb');
+  const itemFixture = '`= title Item editor\n\n`# Heading\n   `- Original\n     continuation\n    `@ original\n    `- Kept child\n   `- Kept neighbor\n';
+  await writeFile(itemPath, itemFixture);
   await writeFile(join(root, 'image.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>');
   start(process.env.PLUMB_E2E_BINARY || fileURLToPath(new URL('../../../target/debug/plumb', import.meta.url)),
     ['site', 'serve', '--root', root, '--port', String(port)], { ...process.env, PLUMB_CACHE_DIR: join(temp, 'cache') });
@@ -134,7 +137,11 @@ try {
     assert.equal(await evaluate(`document.querySelector('#note-panel .note-content strong').textContent`), 'document');
     await navigate(`${base}/graph?current=${project}`);
     await until(() => evaluate(`Boolean(document.querySelector('#note-panel .task-detail .complete-task'))`), 'graph task facet missing');
-    const graphBody = await evaluate(`document.querySelector('#note-panel .note-content').innerHTML`);
+    const graphBody = await evaluate(`(() => {
+      const body = document.querySelector('#note-panel .note-content').cloneNode(true);
+      body.querySelectorAll('.edit-item-head').forEach(button => button.remove());
+      return body.innerHTML;
+    })()`);
     const graphFields = await evaluate(`document.querySelector('#note-panel .task-fields').textContent`);
     await openTasks();
     await until(() => evaluate(`Boolean([...document.querySelectorAll('.task-context-segment')].find(b => b.textContent === 'Nested'))`), 'compact context missing');
@@ -235,7 +242,39 @@ try {
   await until(() => evaluate(`Boolean(document.querySelector('#note-panel .edit-task'))`), 'graph edit action missing');
   await evaluate(`document.querySelector('#note-panel .edit-task').click()`);
   await until(() => evaluate(`document.querySelector('#task-panel input[name="title"]')?.value === 'Project'`), 'graph task action targeted another task');
-  console.log('Unified node detail checks passed: Graph/Tasks parity, rich task/event content, scope, child/link navigation, desktop/mobile, stale responses, editor preservation and error states.');
+  const itemDocument = graph.nodes.find(node => node.title === 'Item editor').id;
+  await navigate(`${base}/graph?current=${itemDocument}`);
+  await until(() => evaluate(`Boolean(document.querySelector('#note-panel li .edit-item-head'))`), 'editable list item missing');
+  await evaluate(`document.querySelector('#note-panel li .edit-item-head').click()`);
+  const editor = `document.querySelector('.item-head-editor')`;
+  const input = `${editor}.querySelector('textarea')`;
+  const editorReady = () => evaluate(`Boolean(document.querySelector('.item-head-editor textarea:not([disabled])'))`);
+  const submit = `${editor}.querySelector('form').requestSubmit()`;
+  await until(editorReady, 'item source missing');
+  assert.equal(await evaluate(`${input}.value`), '`- Original\n  continuation');
+  await evaluate(`${input}.value = ${JSON.stringify('`- Invalid {')}; ${submit}`);
+  await until(() => evaluate(`${editor}?.querySelector('.item-head-message').textContent.includes('syntax.')`), 'strict syntax error missing');
+  assert.equal(await evaluate(`${input}.value`), '`- Invalid {');
+  assert.equal(await readFile(itemPath, 'utf8'), itemFixture);
+  await evaluate(`${input}.value = ${JSON.stringify('`- Updated\n   continuation')}; ${submit}`);
+  await until(() => evaluate(`!${editor} && document.querySelector('#note-panel h1')?.textContent.includes('Updated') && !document.querySelector('#note-panel [aria-busy]')`), 'saved item detail did not refresh');
+  const updated = itemFixture.replace('Original\n     continuation', 'Updated\n      continuation');
+  assert.equal(await readFile(itemPath, 'utf8'), updated);
+  assert.ok(await evaluate(`document.querySelector('#note-panel .note-content').textContent.includes('Kept child')`));
+  assert.ok(!await evaluate(`document.querySelector('#note-panel .note-content').textContent.includes('Kept neighbor')`));
+
+  await evaluate(`document.querySelector('#note-panel .note-actions .edit-item-head').click()`);
+  await until(editorReady, 'saved item could not be reopened');
+  await evaluate(`${input}.value = ${JSON.stringify('`- Draft from browser')}`);
+  const external = updated.replace('Updated', 'External title');
+  await writeFile(itemPath, external);
+  await until(() => evaluate(`document.querySelector('#note-panel .note-content')?.textContent.includes('External title')`), 'external revision was not published');
+  await evaluate(submit);
+  await until(() => evaluate(`${editor}?.querySelector('.item-head-message').textContent.includes('the document changed')`), 'stale item conflict missing');
+  assert.equal(await evaluate(`${input}.value`), '`- Draft from browser');
+  assert.equal(await readFile(itemPath, 'utf8'), external);
+  await evaluate(`${editor}.querySelector('.cancel-item-head').click()`);
+  console.log('Unified node detail checks passed, including desktop/mobile previews, scoped item editing, validation, draft retention and external edit conflicts.');
 
 } finally {
   socket?.close();

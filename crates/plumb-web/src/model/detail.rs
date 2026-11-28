@@ -6,6 +6,8 @@ pub(crate) struct DetailQuery {
     pub start: Option<usize>,
     pub task_id: Option<String>,
     pub revision: Option<String>,
+    #[serde(default)]
+    pub item_edit_targets: bool,
 }
 
 impl WebWorkspace {
@@ -115,8 +117,11 @@ impl WebWorkspace {
         let mut breadcrumbs = vec![serde_json::json!({"title": document_title, "start": null})];
         breadcrumbs.extend(ancestors.into_iter().map(|ancestor|
             serde_json::json!({"title": ancestor.title, "start": ancestor.start})));
-        let mut pandoc =
-            plumb_export::export_detail(&parsed, analysis, start)?;
+        let mut pandoc = if query.item_edit_targets {
+            plumb_export::export_item_detail(&parsed, analysis, start)?
+        } else {
+            plumb_export::export_detail(&parsed, analysis, start)?
+        };
         let bibliography = load_bibliography(&self.root, path, analysis.metadata());
         let html = crate::pandoc::render_document_html(self, path, &mut pandoc, &bibliography)?;
         Ok(serde_json::json!({
@@ -126,6 +131,7 @@ impl WebWorkspace {
                 .unwrap_or_else(|| self.titles.get(path).map(String::as_str).unwrap_or("")),
             "path": display_path(&self.root, path),
             "revision": document.revision.to_string(),
+            "editableItemStart": start.filter(|start| query.item_edit_targets && entry.can_edit_item_head(*start)),
             "html": html,
             "task": task,
             "event": event,

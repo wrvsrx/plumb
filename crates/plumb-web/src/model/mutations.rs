@@ -1,4 +1,78 @@
 use super::*;
+use plumb_workspace::ItemHeadError;
+use std::io::Write;
+
+#[derive(Debug)]
+pub(crate) enum ItemMutationError {
+    Unavailable,
+    Conflict,
+    InvalidSource(String),
+    Io(String),
+    WrittenButNotPublished(String),
+}
+
+impl From<ItemHeadError> for ItemMutationError {
+    fn from(error: ItemHeadError) -> Self {
+        match error {
+            ItemHeadError::StaleRevision => Self::Conflict,
+            ItemHeadError::Unavailable => Self::Unavailable,
+            ItemHeadError::InvalidSource(error) => Self::InvalidSource(error.to_string()),
+        }
+    }
+}
+
+impl WebWorkspace {
+    fn item_entry(&self, id: &str, revision: i64) -> Result<DocumentEntry, ItemMutationError> {
+        let path = self.document_path(id).ok_or(ItemMutationError::Unavailable)?;
+        let source = self.documents.get(path).ok_or(ItemMutationError::Unavailable)?;
+        if source.revision != revision || !self.document_source_matches_disk(path) {
+            return Err(ItemMutationError::Conflict);
+        }
+        self.document_entry(path).map_err(ItemMutationError::Io)?.ok_or(ItemMutationError::Unavailable)
+    }
+
+    pub(crate) fn item_source(&self, id: &str, revision: i64, start: usize) -> Result<String, ItemMutationError> {
+        Ok(self.item_entry(id, revision)?.item_head_source(revision, start)?)
+    }
+
+    pub(crate) fn save_item_source(
+        &mut self,
+        id: &str,
+        revision: i64,
+        start: usize,
+        source: &str,
+    ) -> Result<(i64, bool), ItemMutationError> {
+        let entry = self.item_entry(id, revision)?;
+        let Some(edit) = entry.replace_item_head_source(revision, start, source)? else {
+            return Ok((revision, false));
+        };
+        let path = &entry.path;
+        let updated = apply_guarded_edit(entry.parsed.source().to_owned(), path, revision, edit, "item")
+            .map_err(ItemMutationError::Io)?;
+        let io = |error: std::io::Error| ItemMutationError::Io(format!("cannot write {}: {error}", path.display()));
+        let canonical = path.canonicalize().map_err(io)?;
+        if canonical != *path && !canonical.starts_with(self.root.canonicalize().map_err(io)?) {
+            return Err(ItemMutationError::Conflict);
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(canonical.parent().ok_or(ItemMutationError::Unavailable)?).map_err(io)?;
+        staged.as_file().set_permissions(canonical.metadata().map_err(io)?.permissions()).map_err(io)?;
+        staged.write_all(updated.as_bytes()).map_err(io)?;
+        staged.as_file().sync_all().map_err(io)?;
+        if path.canonicalize().ok().as_ref() != Some(&canonical) || !self.document_source_matches_disk(path) {
+            return Err(ItemMutationError::Conflict);
+        }
+        staged.persist(&canonical).map_err(|error| io(error.error))?;
+        self.refresh_document(path, self.revision() + 1)
+            .map_err(ItemMutationError::WrittenButNotPublished)?;
+        let current = &self.documents[path];
+        if current.source.as_ref() != updated {
+            return Err(ItemMutationError::WrittenButNotPublished(
+                "the document changed again before the saved revision was published".into(),
+            ));
+        }
+        Ok((current.revision, true))
+    }
+}
 
 impl WebWorkspace {
     pub fn set_document_task_facet(

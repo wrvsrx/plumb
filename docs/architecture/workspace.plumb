@@ -186,3 +186,11 @@
  需要 syntax 的单文档操作只 materialize 目标 revision，并在请求结束释放；已经存在的 DocumentEntry 通过共享 revision 安装到临时 operation workspace，不能再次传 source 解析。Web note source、revision 和 document lists 从 immutable source snapshot 投影，不为读取正文建立完整树。Bibliography/rendering 可以临时分析目标文档，但不得导致其他 closed documents 常驻。多请求并发时旧 snapshot 可由请求持有至完成，不能以浏览器 close 通知作为唯一释放机制。
 
  验收要求 persistent/overlay/close 查询一致、全库图与集合查询不 materialize syntax、单文档操作不保留树，并保持原有查询与 guarded edit 结果。测试同时验证没有触发 materialization，以及临时 operation 释放后旧 revision 的 weak reference 无法升级；只检查 workspace map 为空不足以证明树已释放。
+
+`# Web item head editing
+
+ Graph 的文档详情在已渲染的列表项和 section 标题旁提供源码编辑入口，item 详情可编辑自身。入口只传 opaque document ID、当前 document revision 和 item start；源码在显式打开编辑器时读取，不附在普通预览或全库 graph 查询中。编辑范围遵循 `->{{marked head editing} editing.plumb}：不改 marker、属性块、子项或相邻条目。草稿只在打开的浏览器编辑器中保留；校验失败或版本冲突拒绝写盘，刷新通知不得替换打开的编辑器。无自动保存、离线写入或整篇编辑。
+
+ 读取和保存仅允许 mutation-enabled serve，保存沿用同源检查。保存比较所选 revision 和磁盘内容，冲突不自动重试。通过校验后原子替换文件；成功发布时仅更新该文档对应的 index contribution，发送带新 snapshot revision 的通知，预览回到更新后的条目。若文件已经写入但索引未能发布，显式报告已写盘但未发布，保留草稿，不宣称写盘失败。新旧 snapshot 可隔离读取；过期、删除、pending 或当前 invalid 的 owner 不回退 last-valid。
+
+ 输入只依赖被索引的文档身份、该文档 source/revision、item start、提交片段与写入权限。按 indexed document identity 定位；冷启动复用已有 Web workspace 和缓存初始化，不新增预扫描。显式读取/写入的解析工作限于目标文档和提交片段；预览的 item locator 随已渲染内容生成。字节相同的保存不发布 revision。提交新修订只替换目标文档的 contribution 和依赖它的 derived facts，不重扫其它文档。测试覆盖 cold parity、重复读取、无关文档增长或修改、本地更新、冲突、删除与旧 snapshot 隔离；不新增跨请求树或草稿缓存。

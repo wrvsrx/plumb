@@ -9,6 +9,7 @@ axum.workspace = true
 chrono.workspace = true
 cel.workspace = true
 clap.workspace = true
+im.workspace = true
 mime_guess.workspace = true
 notify.workspace = true
 percent-encoding.workspace = true
@@ -18,6 +19,7 @@ plumb-workspace = { path = "../plumb-workspace" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.6", features = ["fs"] }

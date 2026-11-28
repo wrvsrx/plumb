@@ -530,6 +530,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .node-facets { margin-bottom: 24px; }
 .node-detail .note-content { overflow-wrap: anywhere; }
 .node-content-error { color: var(--red); }
+.node-detail .note-content .edit-item-head { margin-inline-start: .6em; padding: 2px 7px; min-height: 28px; font-size: .78rem; vertical-align: middle; }
+.item-head-editor { width: min(48rem, calc(100% - 24px)); max-height: calc(100% - 24px); border: 1px solid var(--border); border-radius: 8px; padding: 18px; color: var(--ink); background: var(--paper); }
+.item-head-editor::backdrop { background: #0007; }
+.item-head-editor h2 { margin: 0 0 .6em; font-size: 1.2rem; }
+.item-head-editor label { font-weight: 600; }
+#item-head-description { margin: 4px 0 8px; color: var(--muted); }
+.item-head-editor textarea { display: block; width: 100%; min-height: 8rem; height: min(34dvh, 20rem); resize: vertical; padding: 8px; font: 1rem/1.5 ui-monospace, monospace; border: 1px solid var(--border); border-radius: 4px; background: var(--code); color: var(--ink); }
+.item-head-message { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--secondary); }
+.item-head-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .node-detail .note-content img, .node-detail .note-content video { max-width: 100%; }
 
 .node-breadcrumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }

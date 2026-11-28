@@ -996,6 +996,110 @@ import {
     return characters.length > 48 ? `${characters.slice(0, 47).join('')}…` : title;
   }
 
+  function openItemHeadEditor(button, detail, start) {
+    if (document.querySelector('.item-head-editor')) return;
+    const endpoint = `${config.itemHeadApiBase}${encodeURIComponent(detail.id)}`;
+    const locator = { revision: detail.revision, start };
+    const dialog = document.createElement('dialog');
+    dialog.className = 'item-head-editor';
+    dialog.setAttribute('aria-labelledby', 'item-head-editor-title');
+    dialog.innerHTML = `
+      <form>
+        <h2 id="item-head-editor-title">Edit item source</h2>
+        <label for="item-head-source">Plumb source</label>
+        <p id="item-head-description">Only this item's head is editable. Its children and properties are kept.</p>
+        <textarea id="item-head-source" aria-describedby="item-head-description" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea>
+        <p class="item-head-message" role="status" aria-live="polite">Loading source…</p>
+        <div class="item-head-actions"><button type="button" class="cancel-item-head">Cancel</button><button type="submit" disabled>Save</button></div>
+      </form>`;
+    const form = dialog.querySelector('form');
+    const input = dialog.querySelector('textarea');
+    const error = dialog.querySelector('.item-head-message');
+    const cancel = dialog.querySelector('.cancel-item-head');
+    const save = dialog.querySelector('[type="submit"]');
+    let saving = false;
+    let installed = false;
+    dialog.addEventListener('cancel', (event) => { if (saving) event.preventDefault(); });
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      if (button.isConnected) button.focus();
+    }, { once: true });
+    cancel.addEventListener('click', () => dialog.close());
+    document.body.append(dialog);
+    dialog.showModal();
+    const query = new URLSearchParams(locator);
+    fetch(`${endpoint}?${query}`, { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        const { source } = await response.json();
+        if (!dialog.open) return;
+        input.value = source;
+        input.disabled = false;
+        installed = true;
+        save.disabled = false;
+        error.textContent = '';
+        input.focus();
+      })
+      .catch((failure) => { error.textContent = failure.message || 'Cannot load the item.'; });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!installed || saving) return;
+      saving = true;
+      input.readOnly = true;
+      save.disabled = true;
+      cancel.disabled = true;
+      error.textContent = 'Saving…';
+      beginMutation(state.workspaceRevision);
+      try {
+        const response = await fetch(endpoint, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...locator, source: input.value }),
+        });
+        if (!response.ok || response.status === 202) {
+          if ([202, 404, 409].includes(response.status)) installed = false;
+          throw new Error(await response.text());
+        }
+        const result = await response.json();
+        observeMutationResponse(response);
+        dialog.close();
+        if (result.changed && state.view === 'graph' && state.current === detail.id) {
+          await loadGraph();
+          if (state.view === 'graph' && state.current === detail.id) {
+            renderNodeDetail(panel, { documentId: detail.id, revision: result.revision, start, title: detail.title });
+          }
+        }
+      } catch (failure) {
+        error.textContent = failure.message || 'Cannot save the item.';
+        input.focus();
+      } finally {
+        saving = false;
+        input.readOnly = false;
+        save.disabled = !installed;
+        cancel.disabled = false;
+        endMutation(state.workspaceRevision);
+        void flushWorkspaceRevision();
+      }
+    });
+  }
+
+  function installItemHeadControls(content, actions, detail) {
+    const control = (start) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'edit-item-head';
+      button.textContent = 'Edit item';
+      button.addEventListener('click', () => openItemHeadEditor(button, detail, start));
+      return button;
+    };
+    if (Number.isSafeInteger(detail.editableItemStart)) actions.append(control(detail.editableItemStart));
+    for (const locator of content.querySelectorAll('span.plumb-item-edit-locator[data-plumb-edit-start]')) {
+      const offset = locator.dataset.plumbEditStart;
+      const start = Number(offset);
+      if (/^[0-9]+$/.test(offset) && Number.isSafeInteger(start)) locator.replaceWith(control(start));
+    }
+  }
+
   // A DOM generation is the request's owner. Replacing the detail or opening a
   // form detaches it, so a late response cannot overwrite the new selection.
   function renderNodeDetail(host, node, { task = null, event = null, fragment = '' } = {}) {
@@ -1058,6 +1162,7 @@ import {
     };
     decorate(task, event);
     const query = new URLSearchParams();
+    if (host === panel && config.itemHeadApiBase) query.set('itemEditTargets', 'true');
     if (node.revision !== undefined) query.set('revision', node.revision);
     if (task?.locator.kind === 'id') query.set('taskId', task.locator.id);
     else if (task?.locator.kind === 'offset') query.set('start', task.locator.offset);
@@ -1083,7 +1188,10 @@ import {
         renderBreadcrumbs(detail.breadcrumbs || [], detail.id, detail.revision, detail.path);
         if (!task && !event) decorate(detail.task, detail.event);
         renderChildTaskNavigation(facets, detail.children || []);
-        if (host === panel) scrollPreviewToFragment(fragment);
+        if (host === panel) {
+          if (config.itemHeadApiBase) installItemHeadControls(content, article.querySelector('.note-actions'), detail);
+          scrollPreviewToFragment(fragment);
+        }
       })
       .catch((error) => {
         if (!host.contains(content)) return;

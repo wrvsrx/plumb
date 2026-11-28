@@ -72,11 +72,12 @@ pub fn export(source: &str) -> Result<Value, String> {
         return Err(format!("document has syntax errors:\n{summary}"));
     };
     let analysis = analyze_document(valid);
-    let metadata = lower_metadata(analysis.metadata().metadata.as_ref(), &analysis)?;
+    let render = Render::normal(&analysis);
+    let metadata = lower_metadata(analysis.metadata().metadata.as_ref(), render)?;
     Ok(json!({
         "pandoc-api-version": [1, 23, 1],
         "meta": metadata,
-        "blocks": lower_document_blocks(&parsed.syntax.blocks, &analysis),
+        "blocks": lower_document_blocks(&parsed.syntax.blocks, render),
     }))
 }
 
@@ -87,6 +88,60 @@ pub fn export_detail(
     parsed: &plumb_syntax::ParsedDocument,
     analysis: &DocumentOutput,
     start: Option<usize>,
+) -> Result<Value, String> {
+    export_detail_with(parsed, start, Render::normal(analysis))
+}
+
+/// Like [`export_detail`], with a generated locator for each rendered list item
+/// and section heading. Match `span.plumb-item-edit-locator[data-plumb-edit-start]`:
+/// the value is the owner's absolute byte start in the caller's parsed revision.
+/// A selected owner's separate detail title is not a rendered item or heading.
+pub fn export_item_detail(
+    parsed: &plumb_syntax::ParsedDocument,
+    analysis: &DocumentOutput,
+    start: Option<usize>,
+) -> Result<Value, String> {
+    export_detail_with(
+        parsed,
+        start,
+        Render {
+            analysis,
+            item_locators: true,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Render<'a> {
+    analysis: &'a DocumentOutput,
+    item_locators: bool,
+}
+
+impl<'a> Render<'a> {
+    fn normal(analysis: &'a DocumentOutput) -> Self {
+        Self {
+            analysis,
+            item_locators: false,
+        }
+    }
+
+    fn append_item_locator(self, owner: &ParsedBlock, title: &mut Vec<Value>) {
+        if self.item_locators {
+            title.push(json!({
+                "t": "Span",
+                "c": [["", ["plumb-item-edit-locator"], [[ITEM_EDIT_START, owner.range.start.to_string()]]], []],
+            }));
+        }
+    }
+}
+
+const ITEM_EDIT_START: &str = "data-plumb-edit-start";
+const ITEM_EDIT_START_STEM: &str = "plumb-edit-start";
+
+fn export_detail_with(
+    parsed: &plumb_syntax::ParsedDocument,
+    start: Option<usize>,
+    render: Render<'_>,
 ) -> Result<Value, String> {
     if parsed.valid_syntax().is_none() {
         return Err("document has syntax errors".into());
@@ -104,25 +159,25 @@ pub fn export_detail(
             }
         }
         let owner = owner.ok_or("node is no longer available")?;
-        let title = if analysis.events().events.view_at_start(start).is_some() {
+        let title = if render.analysis.events().events.view_at_start(start).is_some() {
             let view = owner_semantic_view(&owner.content);
             view.split_first()
                 .and_then(|args| args.rest_content())
-                .map(|content| lower_inlines(&content, analysis))
+                .map(|content| lower_inlines(&content, render))
                 .unwrap_or_default()
         } else {
-            lower_inlines(&owner.content, analysis)
+            lower_inlines(&owner.content, render)
         };
-        (title, lower_body(owner, analysis))
+        (title, lower_body(owner, render))
     } else {
         (
             Vec::new(),
-            lower_document_blocks(&parsed.syntax.blocks, analysis),
+            lower_document_blocks(&parsed.syntax.blocks, render),
         )
     };
     Ok(json!({
         "pandoc-api-version": [1, 23, 1],
-        "meta": lower_metadata(analysis.metadata().metadata.as_ref(), analysis)?,
+        "meta": lower_metadata(render.analysis.metadata().metadata.as_ref(), render)?,
         "blocks": [
             {"t": "Div", "c": [["", ["node-title"], []], [{"t": "Plain", "c": title}]]},
             {"t": "Div", "c": [["", ["node-body"], []], body]},
@@ -130,30 +185,30 @@ pub fn export_detail(
     }))
 }
 
-fn lower_document_blocks(blocks: &[Block], analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_document_blocks(blocks: &[Block], render: Render<'_>) -> Vec<Value> {
     let body = blocks
         .iter()
         .filter(|block| !is_document_declaration(block))
         .collect::<Vec<_>>();
-    lower_block_refs(&body, analysis)
+    lower_block_refs(&body, render)
 }
 
 fn lower_metadata(
     metadata: Option<&MetadataBlock>,
-    analysis: &DocumentOutput,
+    render: Render<'_>,
 ) -> Result<Value, String> {
     let Some(metadata) = metadata else {
         return Ok(json!({}));
     };
     Ok(Value::Object(lower_metadata_entries(
         &metadata.entries,
-        analysis,
+        render,
     )?))
 }
 
 fn lower_metadata_entries(
     entries: &[MetadataEntry],
-    analysis: &DocumentOutput,
+    render: Render<'_>,
 ) -> Result<Map<String, Value>, String> {
     let mut output = Map::new();
     for entry in entries {
@@ -162,7 +217,7 @@ fn lower_metadata_entries(
         }
         output.insert(
             entry.key.clone(),
-            lower_metadata_value(&entry.key, &entry.value, analysis)?,
+            lower_metadata_value(&entry.key, &entry.value, render)?,
         );
     }
     Ok(output)
@@ -171,24 +226,24 @@ fn lower_metadata_entries(
 fn lower_metadata_value(
     key: &str,
     value: &MetadataValue,
-    analysis: &DocumentOutput,
+    render: Render<'_>,
 ) -> Result<Value, String> {
     match value {
         MetadataValue::Null { .. } => Ok(json!({ "t": "MetaString", "c": "" })),
         MetadataValue::Scalar { content, .. } => Ok(json!({
             "t": "MetaInlines",
-            "c": lower_inlines(content, analysis),
+            "c": lower_inlines(content, render),
         })),
         MetadataValue::List { items, .. } => Ok(json!({
             "t": "MetaList",
             "c": items
                 .iter()
-                .map(|item| lower_metadata_value(key, &item.value, analysis))
+                .map(|item| lower_metadata_value(key, &item.value, render))
                 .collect::<Result<Vec<_>, _>>()?,
         })),
         MetadataValue::Map { entries, .. } => Ok(json!({
             "t": "MetaMap",
-            "c": lower_metadata_entries(entries, analysis)?,
+            "c": lower_metadata_entries(entries, render)?,
         })),
         MetadataValue::Verbatim { text, .. } => Ok(json!({ "t": "MetaString", "c": text })),
         MetadataValue::Unsupported { .. } => {
@@ -197,19 +252,20 @@ fn lower_metadata_value(
     }
 }
 
-fn lower_body(block: &ParsedBlock, analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_body(block: &ParsedBlock, render: Render<'_>) -> Vec<Value> {
     lower_block_refs(
         &plumb_semantics::body_children(block).collect::<Vec<_>>(),
-        analysis,
+        render,
     )
 }
 
-fn lower_block_refs(blocks: &[&Block], analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_block_refs(blocks: &[&Block], render: Render<'_>) -> Vec<Value> {
     let mut output = Vec::new();
     let mut index = 0;
     while index < blocks.len() {
         if let Block::Parsed(block) = blocks[index] {
-            if let Some(definitions) = analysis
+            if let Some(definitions) = render
+                .analysis
                 .definitions()
                 .group_at_node_start(block.range.start)
             {
@@ -217,14 +273,14 @@ fn lower_block_refs(blocks: &[&Block], analysis: &DocumentOutput) -> Vec<Value> 
                 output.push(lower_definition_list(
                     &blocks[index..end],
                     &definitions,
-                    analysis,
+                    render,
                 ));
                 index = end;
                 continue;
             }
-            if let Some(group) = analysis.lists().group_at_node_start(block.range.start) {
+            if let Some(group) = render.analysis.lists().group_at_node_start(block.range.start) {
                 let end = index + group.items.len();
-                output.push(lower_list_group(&blocks[index..end], &group, analysis));
+                output.push(lower_list_group(&blocks[index..end], &group, render));
                 index = end;
                 continue;
             }
@@ -233,7 +289,8 @@ fn lower_block_refs(blocks: &[&Block], analysis: &DocumentOutput) -> Vec<Value> 
             Block::Verbatim(block) => {
                 // Raw blocks own no declarations.
                 let attrs = Attributes::default();
-                if analysis
+                if render
+                    .analysis
                     .math()
                     .math_at_node_start(block.range.start)
                     .is_some()
@@ -245,11 +302,11 @@ fn lower_block_refs(blocks: &[&Block], analysis: &DocumentOutput) -> Vec<Value> 
                 } else {
                     output.push(json!({
                         "t": "CodeBlock",
-                        "c": [lower_attrs(&attrs, block.mark.as_ref().map(|mark| mark.marker.as_str())), block.text],
+                        "c": [lower_attrs(render, &attrs, block.mark.as_ref().map(|mark| mark.marker.as_str())), block.text],
                     }));
                 }
             }
-            Block::Parsed(parsed) => lower_parsed_block(parsed, analysis, &mut output),
+            Block::Parsed(parsed) => lower_parsed_block(parsed, render, &mut output),
         }
         index += 1;
     }
@@ -284,7 +341,7 @@ fn has_owner_attrs(block: &ParsedBlock) -> bool {
 fn lower_definition_list(
     blocks: &[&Block],
     definitions: &plumb_semantics::DefinitionList,
-    analysis: &DocumentOutput,
+    render: Render<'_>,
 ) -> Value {
     let entries = blocks
         .iter()
@@ -294,26 +351,26 @@ fn lower_definition_list(
                 unreachable!("a definition list contains only parsed definition blocks")
             };
             debug_assert!(block.mark.is_some(), "a definition has a mark");
-            let mut body = lower_body(block, analysis);
+            let mut body = lower_body(block, render);
             if let Some(inline_body) = &definition.inline_body {
                 body.insert(
                     0,
-                    json!({ "t": "Para", "c": lower_inlines(inline_body, analysis) }),
+                    json!({ "t": "Para", "c": lower_inlines(inline_body, render) }),
                 );
             }
             if has_owner_attrs(block) {
                 body = vec![json!({
                     "t": "Div",
-                    "c": [owner_attrs(block, lower_attrs(&block_declarations(block), None)), body],
+                    "c": [owner_attrs(block, lower_attrs(render, &block_declarations(block), None)), body],
                 })];
             }
-            json!([lower_inlines(&definition.term, analysis), [body],])
+            json!([lower_inlines(&definition.term, render), [body],])
         })
         .collect::<Vec<_>>();
     json!({ "t": "DefinitionList", "c": entries })
 }
 
-fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOutput) -> Value {
+fn lower_list_group(blocks: &[&Block], group: &ListGroup, render: Render<'_>) -> Value {
     let items = blocks
         .iter()
         .map(|block| {
@@ -322,29 +379,33 @@ fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOut
             };
             debug_assert!(block.mark.is_some(), "an item has a mark");
             let mut contents = Vec::new();
-            let task = analysis
+            let task = render
+                .analysis
                 .tasks()
                 .tasks
                 .view_at_start(block.range.start);
-            let event = analysis
+            let event = render
+                .analysis
                 .events()
                 .events
                 .view_at_start(block.range.start);
+            let mut title = lower_inlines(&block.content, render);
             if let Some(ref task) = task {
-                let mut title = vec![json!({ "t": "Str", "c": task_state_marker(task.state()) })];
-                let inlines = lower_inlines(&block.content, analysis);
-                if !inlines.is_empty() {
-                    title.push(json!({ "t": "Space" }));
+                let mut task_title = vec![json!({ "t": "Str", "c": task_state_marker(task.state()) })];
+                if !title.is_empty() {
+                    task_title.push(json!({ "t": "Space" }));
                 }
-                title.push(json!({
+                task_title.push(json!({
                     "t": "Span",
-                    "c": [owner_attrs(block, lower_task_attrs(&block_declarations(block))), inlines],
+                    "c": [owner_attrs(block, lower_task_attrs(render, &block_declarations(block))), title],
                 }));
-                contents.push(json!({ "t": "Para", "c": title }));
-            } else if !block.content.is_empty() {
-                contents.push(json!({ "t": "Para", "c": lower_inlines(&block.content, analysis) }));
+                title = task_title;
             }
-            contents.extend(lower_body(block, analysis));
+            render.append_item_locator(block, &mut title);
+            if task.is_some() || !block.content.is_empty() || render.item_locators {
+                contents.push(json!({ "t": "Para", "c": title }));
+            }
+            contents.extend(lower_body(block, render));
             if task.is_some()
                 || (event.is_some() && !has_unconsumed_facet_attrs(&block_declarations(block), "event") && plumb_semantics::TagSet::from_blocks(&block.children).values.is_empty())
                 || !has_owner_attrs(block)
@@ -353,7 +414,7 @@ fn lower_list_group(blocks: &[&Block], group: &ListGroup, analysis: &DocumentOut
             } else {
                 vec![json!({
                     "t": "Div",
-                    "c": [owner_attrs(block, if event.is_some() { lower_event_attrs(&block_declarations(block)) } else { lower_attrs(&block_declarations(block), None) }), contents],
+                    "c": [owner_attrs(block, if event.is_some() { lower_event_attrs(render, &block_declarations(block)) } else { lower_attrs(render, &block_declarations(block), None) }), contents],
                 })]
             }
         })
@@ -376,8 +437,9 @@ fn task_state_marker(state: TaskState) -> &'static str {
     }
 }
 
-fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &mut Vec<Value>) {
-    if analysis
+fn lower_parsed_block(block: &ParsedBlock, render: Render<'_>, output: &mut Vec<Value>) {
+    if render
+        .analysis
         .metadata()
         .metadata
         .as_ref()
@@ -385,22 +447,26 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
     {
         return;
     }
-    if let Some(table) = analysis.tables().table_at_node_start(block.range.start) {
-        output.push(lower_table(block, &table, analysis));
+    if let Some(table) = render.analysis.tables().table_at_node_start(block.range.start) {
+        output.push(lower_table(block, &table, render));
         return;
     }
-    if let Some(heading) = analysis.headings().heading_at_node_start(block.range.start) {
+    if let Some(heading) = render.analysis.headings().heading_at_node_start(block.range.start) {
         debug_assert!(block.mark.is_some(), "heading has mark");
         let attrs = &block_declarations(block);
+        let mut title = lower_inlines(&block.content, render);
+        // The semantic heading lookup already excludes table structural owners.
+        render.append_item_locator(block, &mut title);
         output.push(json!({
             "t": "Header",
-            "c": [heading.level, owner_attrs(block, lower_facet_attrs(attrs, "section")), lower_inlines(&block.content, analysis)],
+            "c": [heading.level, owner_attrs(block, lower_facet_attrs(render, attrs, "section")), title],
         }));
-        output.extend(lower_body(block, analysis));
+        output.extend(lower_body(block, render));
         return;
     }
 
-    if analysis
+    if render
+        .analysis
         .quotes()
         .quote_at_node_start(block.range.start)
         .is_some()
@@ -408,13 +474,13 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
         debug_assert!(block.mark.is_some(), "a quote has a mark");
         let mut contents = Vec::new();
         if !block.content.is_empty() {
-            contents.push(json!({ "t": "Para", "c": lower_inlines(&block.content, analysis) }));
+            contents.push(json!({ "t": "Para", "c": lower_inlines(&block.content, render) }));
         }
-        contents.extend(lower_body(block, analysis));
+        contents.extend(lower_body(block, render));
         if has_owner_attrs(block) {
             contents = vec![json!({
                 "t": "Div",
-                "c": [owner_attrs(block, lower_attrs(&block_declarations(block), None)), contents],
+                "c": [owner_attrs(block, lower_attrs(render, &block_declarations(block), None)), contents],
             })];
         }
         output.push(json!({ "t": "BlockQuote", "c": contents }));
@@ -424,17 +490,17 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
     if let Some(mark) = &block.mark {
         let mut contents = Vec::new();
         if !block.content.is_empty() {
-            contents.push(json!({ "t": "Para", "c": lower_inlines(&block.content, analysis) }));
+            contents.push(json!({ "t": "Para", "c": lower_inlines(&block.content, render) }));
         }
-        contents.extend(lower_body(block, analysis));
+        contents.extend(lower_body(block, render));
         output.push(json!({
             "t": "Div",
-            "c": [owner_attrs(block, lower_attrs(&block_declarations(block), (mark.marker != "()").then_some(mark.marker.as_str()))), contents],
+            "c": [owner_attrs(block, lower_attrs(render, &block_declarations(block), (mark.marker != "()").then_some(mark.marker.as_str()))), contents],
         }));
     } else {
         let mut contents =
-            vec![json!({ "t": "Para", "c": lower_inlines(&block.content, analysis) })];
-        contents.extend(lower_body(block, analysis));
+            vec![json!({ "t": "Para", "c": lower_inlines(&block.content, render) })];
+        contents.extend(lower_body(block, render));
         if has_owner_attrs(block) {
             output.push(
                 json!({"t": "Div", "c": [owner_attrs(block, json!(["", [], []])), contents]}),
@@ -445,7 +511,7 @@ fn lower_parsed_block(block: &ParsedBlock, analysis: &DocumentOutput, output: &m
     }
 }
 
-fn lower_table(block: &ParsedBlock, table: &TableRecord, analysis: &DocumentOutput) -> Value {
+fn lower_table(block: &ParsedBlock, table: &TableRecord, render: Render<'_>) -> Value {
     debug_assert!(block.mark.is_some(), "a table has a mark");
     let syntax_rows = plumb_semantics::body_children(block)
         .filter_map(parsed_dash)
@@ -453,13 +519,13 @@ fn lower_table(block: &ParsedBlock, table: &TableRecord, analysis: &DocumentOutp
     let rows = syntax_rows
         .iter()
         .zip(&table.rows)
-        .map(|(row, record)| lower_table_row(row, record, analysis))
+        .map(|(row, record)| lower_table_row(row, record, render))
         .collect::<Vec<_>>();
     let header_count = table.rows.iter().take_while(|row| row.header).count();
     let caption = if table.caption.is_empty() {
         json!([null, []])
     } else {
-        json!([null, [{ "t": "Plain", "c": lower_inlines(&table.caption, analysis) }]])
+        json!([null, [{ "t": "Plain", "c": lower_inlines(&table.caption, render) }]])
     };
     let colspecs = (0..table.column_count)
         .map(|_| json!([{ "t": "AlignDefault" }, { "t": "ColWidthDefault" }]))
@@ -477,7 +543,7 @@ fn lower_table(block: &ParsedBlock, table: &TableRecord, analysis: &DocumentOutp
     json!({
         "t": "Table",
         "c": [
-            owner_attrs(block, lower_attrs(&block_declarations(block), None)),
+            owner_attrs(block, lower_attrs(render, &block_declarations(block), None)),
             caption,
             colspecs,
             [["", [], []], rows[..header_count]],
@@ -490,11 +556,11 @@ fn lower_table(block: &ParsedBlock, table: &TableRecord, analysis: &DocumentOutp
 fn lower_table_row(
     row: &ParsedBlock,
     record: &plumb_semantics::TableRowRecord,
-    analysis: &DocumentOutput,
+    render: Render<'_>,
 ) -> Value {
     let attrs = row.mark.as_ref().map_or_else(
         || json!(["", [], []]),
-        |_| lower_table_attrs(&block_declarations(row)),
+        |_| lower_table_attrs(render, &block_declarations(row)),
     );
     let attrs = owner_attrs(row, attrs);
     let cells = if record.compact {
@@ -505,7 +571,7 @@ fn lower_table_row(
                 let blocks = if content.is_empty() {
                     Vec::new()
                 } else {
-                    vec![json!({ "t": "Plain", "c": lower_inlines(&content, analysis) })]
+                    vec![json!({ "t": "Plain", "c": lower_inlines(&content, render) })]
                 };
                 json!([["", [], []], { "t": "AlignDefault" }, 1, 1, blocks])
             })
@@ -521,10 +587,10 @@ fn lower_table_row(
                         .map_or_else(Attributes::default, |_| block_declarations(cell)),
                     Block::Verbatim(_) => Attributes::default(),
                 };
-                let blocks = lower_block_refs(&[cell], analysis);
+                let blocks = lower_block_refs(&[cell], render);
                 // The rendered content already carries the original owner's tags.
                 // The Pandoc cell is a structural wrapper, not another tagged owner.
-                let mut attrs = lower_table_attrs(&attrs);
+                let mut attrs = lower_table_attrs(render, &attrs);
                 attrs[2]
                     .as_array_mut()
                     .expect("Pandoc attributes")
@@ -553,21 +619,21 @@ fn parsed_dash(block: &Block) -> Option<&ParsedBlock> {
         .then_some(block)
 }
 
-fn lower_table_attrs(attrs: &Attributes) -> Value {
-    lower_attrs_filtered(attrs, None, |class| class == "header", |_| false)
+fn lower_table_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    lower_attrs_filtered(render, attrs, None, |class| class == "header", |_| false)
 }
 
-fn lower_inlines(content: &InlineContent, analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_inlines(content: &InlineContent, render: Render<'_>) -> Vec<Value> {
     let mut output = Vec::new();
     lower_inline_items(
         &content.trim_boundary_padding().items,
-        analysis,
+        render,
         &mut output,
     );
     output
 }
 
-fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut Vec<Value>) {
+fn lower_inline_items(items: &[Inline], render: Render<'_>, output: &mut Vec<Value>) {
     for inline in items {
         match inline {
             Inline::Text { text, .. } => lower_text(text, output),
@@ -578,12 +644,12 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
             } => {
                 // Raw inline owners have no declarations.
                 let attrs = Attributes::default();
-                if let Some(link) = analysis.link_at_node_start(range.start) {
+                if let Some(link) = render.analysis.link_at_node_start(range.start) {
                     output.push(json!({
                         "t": "Link",
-                        "c": [lower_verbatim_link_attrs(&attrs), text_inlines(text), [link.target_value(), ""]],
+                        "c": [lower_verbatim_link_attrs(render, &attrs), text_inlines(text), [link.target_value(), ""]],
                     }));
-                } else if analysis.math().math_at_node_start(range.start).is_some() {
+                } else if render.analysis.math().math_at_node_start(range.start).is_some() {
                     let math = json!({
                         "t": "Math",
                         "c": [{ "t": "InlineMath" }, text],
@@ -591,7 +657,7 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
                     if has_unconsumed_math_attrs(&attrs) {
                         output.push(json!({
                             "t": "Span",
-                            "c": [lower_math_attrs(&attrs), [math]],
+                            "c": [lower_math_attrs(render, &attrs), [math]],
                         }));
                     } else {
                         output.push(math);
@@ -599,7 +665,7 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
                 } else {
                     output.push(json!({
                         "t": "Code",
-                        "c": [lower_attrs(&attrs, mark.as_ref().map(|mark| mark.marker.as_str())), text],
+                        "c": [lower_attrs(render, &attrs, mark.as_ref().map(|mark| mark.marker.as_str())), text],
                     }));
                 }
             }
@@ -608,18 +674,18 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
                 mark,
                 content,
             } => {
-                if mark.is_none() && analysis.embed_at_node_start(range.start).is_none() {
-                    output.extend(lower_inlines(content, analysis));
+                if mark.is_none() && render.analysis.embed_at_node_start(range.start).is_none() {
+                    output.extend(lower_inlines(content, render));
                     continue;
                 }
                 let kind = mark.as_ref().map_or("", |mark| mark.marker.as_str());
                 let attrs = &inline_declarations(content);
-                if let Some(style) = analysis.inline_styles().style_at_node_start(range.start) {
-                    let content = lower_group_content(content, analysis);
+                if let Some(style) = render.analysis.inline_styles().style_at_node_start(range.start) {
+                    let content = lower_group_content(content, render);
                     if style.kind() == InlineStyleKind::Mark {
                         output.push(json!({
                             "t": "Span",
-                            "c": [lower_mark_attrs(attrs), content],
+                            "c": [lower_mark_attrs(render, attrs), content],
                         }));
                     } else {
                         let semantic = json!({
@@ -638,15 +704,15 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
                         } else {
                             output.push(json!({
                                 "t": "Span",
-                                "c": [lower_attrs(attrs, None), [semantic]],
+                                "c": [lower_attrs(render, attrs, None), [semantic]],
                             }));
                         }
                     }
                 } else if let Some(citation) =
-                    analysis.citations().citation_at_node_start(range.start)
+                    render.analysis.citations().citation_at_node_start(range.start)
                 {
                     output.push(lower_citation(citation));
-                } else if let Some(embed) = analysis.embed_at_node_start(range.start) {
+                } else if let Some(embed) = render.analysis.embed_at_node_start(range.start) {
                     let kind = if embed
                         .media()
                         .is_some_and(|media| media.kind == plumb_semantics::MediaKind::Image)
@@ -657,22 +723,22 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
                     };
                     output.push(json!({
                         "t": kind,
-                        "c": [lower_embed_attrs(attrs), lower_first_argument(content, analysis), [embed.source_value(), ""]],
+                        "c": [lower_embed_attrs(render, attrs), lower_first_argument(content, render), [embed.source_value(), ""]],
                     }));
-                } else if let Some(link) = analysis.link_at_node_start(range.start) {
+                } else if let Some(link) = render.analysis.link_at_node_start(range.start) {
                     let label = if matches!(link.spelling(), LinkSpelling::Verbatim { .. }) {
                         text_inlines(link.target_value())
                     } else {
-                        lower_link_label(content, analysis)
+                        lower_link_label(content, render)
                     };
                     output.push(json!({
                         "t": "Link",
-                        "c": [lower_link_attrs(attrs), label, [link.target_value(), ""]],
+                        "c": [lower_link_attrs(render, attrs), label, [link.target_value(), ""]],
                     }));
                 } else {
                     output.push(json!({
                         "t": "Span",
-                        "c": [lower_attrs(attrs, (kind != "()").then_some(kind)), lower_group_content(content, analysis)],
+                        "c": [lower_attrs(render, attrs, (kind != "()").then_some(kind)), lower_group_content(content, render)],
                     }));
                 }
             }
@@ -680,28 +746,28 @@ fn lower_inline_items(items: &[Inline], analysis: &DocumentOutput, output: &mut 
     }
 }
 
-fn lower_first_argument(content: &InlineContent, analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_first_argument(content: &InlineContent, render: Render<'_>) -> Vec<Value> {
     owner_semantic_view(content)
         .positional
         .into_iter()
         .next()
-        .map_or_else(Vec::new, |argument| lower_inlines(&argument, analysis))
+        .map_or_else(Vec::new, |argument| lower_inlines(&argument, render))
 }
 
-fn lower_group_content(content: &InlineContent, analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_group_content(content: &InlineContent, render: Render<'_>) -> Vec<Value> {
     let mut output = Vec::new();
     if let Some(content) = owner_semantic_view(content).visible_content() {
         for inline in &content.items {
-            lower_inline_items(std::slice::from_ref(inline), analysis, &mut output);
+            lower_inline_items(std::slice::from_ref(inline), render, &mut output);
         }
     }
     output
 }
 
-fn lower_link_label(content: &InlineContent, analysis: &DocumentOutput) -> Vec<Value> {
+fn lower_link_label(content: &InlineContent, render: Render<'_>) -> Vec<Value> {
     let mut output = Vec::new();
     if let Some(label) = owner_semantic_view(content).positional.into_iter().next() {
-        output.extend(lower_inlines(&label, analysis));
+        output.extend(lower_inlines(&label, render));
     }
     output
 }
@@ -737,24 +803,24 @@ fn lower_text(text: &str, output: &mut Vec<Value>) {
     }
 }
 
-fn lower_attrs(attrs: &Attributes, semantic_marker: Option<&str>) -> Value {
-    lower_attrs_filtered(attrs, semantic_marker, |_| false, |_| false)
+fn lower_attrs(render: Render<'_>, attrs: &Attributes, semantic_marker: Option<&str>) -> Value {
+    lower_attrs_filtered(render, attrs, semantic_marker, |_| false, |_| false)
 }
 
-fn lower_math_attrs(attrs: &Attributes) -> Value {
-    lower_attrs_filtered(attrs, None, |class| class == "$", |key| key == "language")
+fn lower_math_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    lower_attrs_filtered(render, attrs, None, |class| class == "$", |key| key == "language")
 }
 
-fn lower_task_attrs(attrs: &Attributes) -> Value {
-    lower_attrs_filtered(attrs, None, |class| class == "task", |_| false)
+fn lower_task_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    lower_attrs_filtered(render, attrs, None, |class| class == "task", |_| false)
 }
 
-fn lower_facet_attrs(attrs: &Attributes, facet: &str) -> Value {
-    lower_attrs_filtered(attrs, None, |class| class == facet, |_| false)
+fn lower_facet_attrs(render: Render<'_>, attrs: &Attributes, facet: &str) -> Value {
+    lower_attrs_filtered(render, attrs, None, |class| class == facet, |_| false)
 }
 
-fn lower_event_attrs(attrs: &Attributes) -> Value {
-    lower_attrs_filtered(attrs, None, |class| class == "event", |_| false)
+fn lower_event_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    lower_attrs_filtered(render, attrs, None, |class| class == "event", |_| false)
 }
 
 fn has_unconsumed_facet_attrs(attrs: &Attributes, facet: &str) -> bool {
@@ -764,12 +830,13 @@ fn has_unconsumed_facet_attrs(attrs: &Attributes, facet: &str) -> bool {
     })
 }
 
-fn lower_verbatim_link_attrs(attrs: &Attributes) -> Value {
-    lower_attrs_filtered(attrs, None, |class| class == "->", |_| false)
+fn lower_verbatim_link_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    lower_attrs_filtered(render, attrs, None, |class| class == "->", |_| false)
 }
 
-fn lower_embed_attrs(attrs: &Attributes) -> Value {
+fn lower_embed_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
     let mut value = lower_attrs_filtered(
+        render,
         attrs,
         None,
         |class| class == "embed",
@@ -782,12 +849,12 @@ fn lower_embed_attrs(attrs: &Attributes) -> Value {
     value
 }
 
-fn lower_link_attrs(attrs: &Attributes) -> Value {
-    lower_attrs_filtered(attrs, None, |_| false, |key| key == "to")
+fn lower_link_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    lower_attrs_filtered(render, attrs, None, |_| false, |key| key == "to")
 }
 
-fn lower_mark_attrs(attrs: &Attributes) -> Value {
-    let mut attrs = lower_attrs(attrs, None);
+fn lower_mark_attrs(render: Render<'_>, attrs: &Attributes) -> Value {
+    let mut attrs = lower_attrs(render, attrs, None);
     attrs[1]
         .as_array_mut()
         .expect("Pandoc attributes contain a class array")
@@ -796,6 +863,7 @@ fn lower_mark_attrs(attrs: &Attributes) -> Value {
 }
 
 fn lower_attrs_filtered(
+    render: Render<'_>,
     attrs: &Attributes,
     semantic_marker: Option<&str>,
     consume_class: impl Fn(&str) -> bool,
@@ -810,6 +878,13 @@ fn lower_attrs_filtered(
             AttrItem::Class { value, .. } if !consume_class(value) => classes.push(value.clone()),
             AttrItem::Class { .. } => {}
             AttrItem::Pair { key, .. } if consume_pair(key) => {}
+            // Pandoc HTML may prefix custom keys with `data-`. Do not let an
+            // authored attribute masquerade as a generated locator in this mode.
+            AttrItem::Pair { key, .. }
+                if render.item_locators
+                    && key.as_bytes().windows(ITEM_EDIT_START_STEM.len()).any(|part| {
+                        part.eq_ignore_ascii_case(ITEM_EDIT_START_STEM.as_bytes())
+                    }) => {}
             AttrItem::Pair { key, value, .. } if key != "level" => {
                 pairs.push(json!([key, value.decoded]));
             }
@@ -861,6 +936,85 @@ mod tests {
         assert!(export_detail(&parsed, &analysis, Some(usize::MAX)).is_err());
         let document = export_detail(&parsed, &analysis, None).unwrap().to_string();
         assert!(document.contains("Parent") && document.contains("Sibling"));
+    }
+
+    #[test]
+    fn item_locators_are_opt_in_and_cannot_be_authored() {
+        let source = "`- One `label{bad `+{plumb-item-edit-locator} `={DATA-PLUMB-EDIT-START 902}}\n `= plumb-edit-start 901\n\n`# Section\n";
+        let parsed = parse(source);
+        let analysis = analyze_document(parsed.valid_syntax().unwrap());
+        for plain in [
+            export(source).unwrap(),
+            export_detail(&parsed, &analysis, None).unwrap(),
+        ] {
+            let plain = plain.to_string();
+            assert!(plain.contains(r#"["plumb-edit-start","901"]"#));
+            assert!(plain.contains(r#"["DATA-PLUMB-EDIT-START","902"]"#));
+            assert!(!plain.contains(ITEM_EDIT_START));
+        }
+
+        let detail = export_item_detail(&parsed, &analysis, None).unwrap();
+        let body = &detail["blocks"][1]["c"][1];
+        let item_title = &body[0]["c"][0][0]["c"][1][0]["c"];
+        assert_eq!(
+            item_title.as_array().unwrap().last(),
+            Some(&expected_locator(0)),
+        );
+        let header_title = &body[1]["c"][2];
+        assert_eq!(
+            header_title.as_array().unwrap().last(),
+            Some(&expected_locator(source.find("`# Section").unwrap())),
+        );
+        let annotated = body.to_string();
+        assert!(!annotated.contains("901") && !annotated.contains("902"));
+    }
+
+    #[test]
+    fn item_detail_annotates_nested_list_items_at_absolute_byte_starts() {
+        let source = "`- 父\n `+ task\n `. Nested one\n `. Nested two\n\n`- Sibling\n";
+        let parsed = parse(source);
+        let analysis = analyze_document(parsed.valid_syntax().unwrap());
+        let detail = export_item_detail(&parsed, &analysis, Some(0)).unwrap();
+        let ordered_list = &detail["blocks"][1]["c"][1][0];
+        assert_eq!(ordered_list["t"], "OrderedList");
+        for (item, name) in ordered_list["c"][1]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(["`. Nested one", "`. Nested two"])
+        {
+            let title = item[0]["c"].as_array().unwrap();
+            assert_eq!(
+                title.last(),
+                Some(&expected_locator(source.find(name).unwrap())),
+            );
+        }
+        assert_eq!(detail.to_string().matches(ITEM_EDIT_START).count(), 2);
+        assert!(!detail.to_string().contains("Sibling"));
+    }
+
+    #[test]
+    fn table_structure_is_not_annotated_but_rendered_cell_items_are() {
+        let source = "`| Table\n `- Compact\n `-\n\n  `# Cell\n   `- Nested\n";
+        let parsed = parse(source);
+        let analysis = analyze_document(parsed.valid_syntax().unwrap());
+        let detail = export_item_detail(&parsed, &analysis, None).unwrap();
+        let table = &detail["blocks"][1]["c"][1][0];
+        assert_eq!(table["t"], "Table");
+        let expanded_cell = &table["c"][4][0][3][1][1][0][4];
+        let nested_title = &expanded_cell[0]["c"][1][1]["c"][0][0]["c"];
+        assert_eq!(
+            nested_title.as_array().unwrap().last(),
+            Some(&expected_locator(source.find("`- Nested").unwrap())),
+        );
+        assert_eq!(table.to_string().matches(ITEM_EDIT_START).count(), 1);
+    }
+
+    fn expected_locator(start: usize) -> Value {
+        json!({
+            "t": "Span",
+            "c": [["", ["plumb-item-edit-locator"], [["data-plumb-edit-start", start.to_string()]]], []],
+        })
     }
 
     #[test]
@@ -1067,8 +1221,8 @@ mod tests {
             let parsed = syntax.materialize();
             let actual = json!({
                 "pandoc-api-version": [1, 23, 1],
-                "meta": super::lower_metadata(output.metadata().metadata.as_ref(), &output).unwrap(),
-                "blocks": super::lower_document_blocks(&parsed.syntax.blocks, &output),
+                "meta": super::lower_metadata(output.metadata().metadata.as_ref(), Render::normal(&output)).unwrap(),
+                "blocks": super::lower_document_blocks(&parsed.syntax.blocks, Render::normal(&output)),
             });
             assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&export(&changed).unwrap()).unwrap(), "{needle}");
         }
@@ -1113,14 +1267,14 @@ mod tests {
             .unwrap();
             let parsed = plumb_syntax::parse(&changed);
             assert_eq!(
-                super::lower_document_blocks(&parsed.syntax.blocks, &output),
+                super::lower_document_blocks(&parsed.syntax.blocks, Render::normal(&output)),
                 export(&changed).unwrap()["blocks"]
                     .as_array()
                     .unwrap()
                     .clone()
             );
             assert_eq!(
-                super::lower_document_blocks(&plumb_syntax::parse(source).syntax.blocks, &previous),
+                super::lower_document_blocks(&plumb_syntax::parse(source).syntax.blocks, Render::normal(&previous)),
                 old_blocks.as_array().unwrap().clone()
             );
         }

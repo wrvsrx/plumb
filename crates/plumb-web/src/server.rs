@@ -24,6 +24,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use tower_http::services::ServeFile;
 
+use crate::model::ItemMutationError;
 use crate::presentation::{
     render_backlinks, render_index, render_note_page, AGENDA_STATE_JS, APP_JS, FOCUS_JS,
     FORCE_GRAPH_JS, FORCE_GRAPH_LICENSE, QUERY_STATE_JS, REVISION_STATE_JS, STYLES_CSS,
@@ -57,7 +58,7 @@ pub(crate) struct ServeConfig {
     #[arg(long)]
     no_watch: bool,
 
-    /// Enable task mutations when binding to a non-loopback address.
+    /// Enable workspace mutations when binding to a non-loopback address.
     #[arg(long)]
     allow_mutations: bool,
 
@@ -187,6 +188,7 @@ fn router(state: AppState) -> Router {
         .route("/api/events", get(event_snapshot))
         .route("/api/event/{document_id}/{action}", post(update_event))
         .route("/api/note/{id}", get(note_api))
+        .route("/api/item-head/{id}", get(read_item_head).put(save_item_head))
         .route("/api/node/{id}", get(node_detail))
         .route("/note/{id}", get(note_page))
         .route("/resource/{id}/{name}", get(resource))
@@ -233,6 +235,7 @@ async fn index(State(state): State<AppState>) -> Response {
         "tasksRoute": "/tasks",
         "agendaRoute": "/agenda",
         "noteApiBase": "/api/note/",
+        "itemHeadApiBase": state.allow_mutations.then_some("/api/item-head/"),
         "nodeApiBase": "/api/node/",
         "noteApiSuffix": "",
         "notePageBase": "/note/",
@@ -357,7 +360,7 @@ async fn update_task(
         "plumb site serve: received task {action} for {document_id} ({:?})",
         request.locator
     );
-    let (path, revision, generated_task, retained_task) = {
+    let (path, generated_task, retained_task) = {
         let workspace = state.workspace.read().await;
         let mut generated_task = None;
         let mut retained_task = None;
@@ -428,21 +431,22 @@ async fn update_task(
                 .document_path(&document_id)
                 .expect("validated task document id")
                 .to_path_buf(),
-            workspace.revision() + 1,
             generated_task,
             retained_task,
         )
     };
     let mut retained_selection = None;
-    {
+    let revision = {
         let mut snapshot = state.workspace.write().await;
+        let revision = snapshot.revision() + 1;
         if let Err(error) = Arc::make_mut(&mut snapshot).refresh_document(&path, revision) {
             return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
         }
         if let Some(retained) = retained_task {
             retained_selection = snapshot.retained_focus_selection(&document_id, retained);
         }
-    }
+        revision
+    };
     state.html_cache.lock().await.clear();
     let _ = state.changes.send(revision);
     eprintln!(
@@ -492,8 +496,9 @@ async fn update_event(
         )
             .into_response();
     }
+    let mut snapshot = state.workspace.write().await;
     let result = {
-        let workspace = state.workspace.read().await;
+        let workspace = &*snapshot;
         match action.as_str() {
             "create" => request
                 .event
@@ -521,15 +526,12 @@ async fn update_event(
     if let Err(error) = result {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    let (root, revision) = {
-        let workspace = state.workspace.read().await;
-        (workspace.root().to_path_buf(), workspace.revision() + 1)
-    };
+    let (root, revision) = (snapshot.root().to_path_buf(), snapshot.revision() + 1);
     let mut refreshed = match WebWorkspace::load_with_revision(root, revision) {
         Ok(workspace) => workspace,
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     };
-    refreshed.inherit_derived_state(&**state.workspace.read().await);
+    refreshed.inherit_derived_state(&snapshot);
     let selected = if action == "delete" {
         None
     } else {
@@ -547,9 +549,10 @@ async fn update_event(
         Ok(events) => events,
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     };
-    *state.workspace.write().await = Arc::new(refreshed);
-    state.html_cache.lock().await.clear();
+    *snapshot = Arc::new(refreshed);
     let _ = state.changes.send(revision);
+    drop(snapshot);
+    state.html_cache.lock().await.clear();
     ([("x-plumb-revision", revision.to_string())], Json(events)).into_response()
 }
 
@@ -642,11 +645,94 @@ fn parse_graph_query(raw: &str) -> Result<GraphQuery, String> {
     Ok(query)
 }
 
+#[derive(Deserialize)]
+struct ItemHeadLocator {
+    revision: String,
+    start: usize,
+}
+
+#[derive(Deserialize)]
+struct SaveItemHead {
+    #[serde(flatten)]
+    locator: ItemHeadLocator,
+    source: String,
+}
+
+async fn read_item_head(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    AxumQuery(locator): AxumQuery<ItemHeadLocator>,
+) -> Response {
+    if !state.allow_mutations {
+        return (StatusCode::FORBIDDEN, "item editing is disabled for this server").into_response();
+    }
+    let Ok(revision) = locator.revision.parse() else {
+        return (StatusCode::BAD_REQUEST, "invalid document revision").into_response();
+    };
+    let workspace = state.workspace.read().await.clone();
+    match tokio::task::spawn_blocking(move || workspace.item_source(&id, revision, locator.start)).await {
+        Ok(Ok(source)) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({"source": source}))).into_response(),
+        Ok(Err(error)) => item_error_response(error),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+async fn save_item_head(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    Json(request): Json<SaveItemHead>,
+) -> Response {
+    if !state.allow_mutations || !same_origin(&headers, state.public_origin.as_ref(), Some(state.listen_addr)) {
+        return (StatusCode::FORBIDDEN, "item editing is disabled or the request is not same-origin").into_response();
+    }
+    let Ok(previous_revision) = request.locator.revision.parse() else {
+        return (StatusCode::BAD_REQUEST, "invalid document revision").into_response();
+    };
+    let mut snapshot = state.workspace.clone().write_owned().await;
+    let changes = state.changes.clone();
+    let save_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let before = snapshot.revision();
+        let result = Arc::make_mut(&mut snapshot).save_item_source(
+            &save_id, previous_revision, request.locator.start, &request.source,
+        );
+        let workspace_revision = snapshot.revision();
+        if workspace_revision != before {
+            let _ = changes.send(workspace_revision);
+        }
+        result.map(|(revision, changed)| (revision, changed, workspace_revision))
+    }).await;
+    match result {
+        Ok(Ok((revision, changed, workspace_revision))) => {
+            if changed {
+                state.html_cache.lock().await.remove(&(id, previous_revision));
+            }
+            ([("x-plumb-revision", workspace_revision.to_string())], Json(json!({
+                "revision": revision.to_string(), "changed": changed,
+            }))).into_response()
+        }
+        Ok(Err(error)) => item_error_response(error),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+fn item_error_response(error: ItemMutationError) -> Response {
+    match error {
+        ItemMutationError::Unavailable => (StatusCode::NOT_FOUND, "item is not available").into_response(),
+        ItemMutationError::Conflict => (StatusCode::CONFLICT, "the document changed on disk or in another editor; reopen the item before retrying").into_response(),
+        ItemMutationError::InvalidSource(error) => (StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+        ItemMutationError::Io(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+        ItemMutationError::WrittenButNotPublished(error) => (StatusCode::ACCEPTED, format!("Saved to disk, but the workspace could not publish this revision: {error}. Refresh before editing again.")).into_response(),
+    }
+}
+
 async fn node_detail(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-    AxumQuery(query): AxumQuery<crate::model::detail::DetailQuery>,
+    AxumQuery(mut query): AxumQuery<crate::model::detail::DetailQuery>,
 ) -> Response {
+    query.item_edit_targets &= state.allow_mutations;
     let workspace = state.workspace.read().await.clone();
     if workspace.document_path(&id).is_none() {
         return (StatusCode::NOT_FOUND, "unknown document").into_response();
@@ -859,7 +945,7 @@ fn spawn_watcher(state: AppState) {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut watcher = match notify::recommended_watcher(move |event| match event {
             Ok(event) if watch_event_affects_workspace(&event) => {
-                let _ = sender.send(event.paths);
+                let _ = sender.send(event.paths.into_iter().filter(|path| watch_path_affects_workspace(path)).collect::<Vec<_>>());
             }
             Ok(_) => {}
             Err(error) => eprintln!("plumb site serve: workspace watcher failed: {error}"),
@@ -885,37 +971,28 @@ fn spawn_watcher(state: AppState) {
                 path.extension()
                     .is_some_and(|extension| extension == "json")
             });
-            let already_current = if changed_paths.is_empty()
-                || changed_paths.iter().any(|path| {
-                    path.extension()
-                        .is_none_or(|extension| extension != "plumb")
-                }) {
-                false
-            } else {
-                let workspace = state.workspace.read().await;
-                changed_paths
-                    .iter()
-                    .all(|path| workspace.document_source_matches_disk(path))
-            };
+            let mut snapshot = state.workspace.write().await;
+            let already_current = !changed_paths.is_empty() && changed_paths.iter().all(|path| {
+                path.extension().is_some_and(|extension| extension == "plumb")
+                    && snapshot.document_source_matches_disk(path)
+            });
             if already_current {
                 continue;
             }
-            let revision = state.workspace.read().await.revision() + 1;
+            let revision = snapshot.revision() + 1;
             match WebWorkspace::load_with_revision(&root, revision) {
                 Ok(mut workspace) => {
-                    workspace.inherit_derived_state(&**state.workspace.read().await);
+                    workspace.inherit_derived_state(&snapshot);
                     if let Err(error) =
                         workspace.graph_excluding(&GraphQuery::default(), state.exclude.as_deref())
                     {
                         eprintln!("plumb site serve: cannot apply graph exclusion: {error}");
                         continue;
                     }
-                    if !render_dependency_changed
-                        && state.workspace.read().await.has_same_documents(&workspace)
-                    {
+                    if !render_dependency_changed && snapshot.has_same_documents(&workspace) {
                         continue;
                     }
-                    *state.workspace.write().await = Arc::new(workspace);
+                    *snapshot = Arc::new(workspace);
                     state.html_cache.lock().await.clear();
                     let _ = state.changes.send(revision);
                 }
@@ -929,11 +1006,13 @@ fn watch_event_affects_workspace(event: &notify::Event) -> bool {
     matches!(
         event.kind,
         notify::EventKind::Create(_) | notify::EventKind::Modify(_) | notify::EventKind::Remove(_)
-    ) && event.paths.iter().any(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == "plumb" || extension == "json")
-            || path.file_name().is_some_and(|name| name == ".ignore")
-    })
+    ) && event.paths.iter().any(|path| watch_path_affects_workspace(path))
+}
+
+fn watch_path_affects_workspace(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "plumb" || extension == "json")
+        || path.file_name().is_some_and(|name| name == ".ignore")
 }
 
 #[cfg(test)]
@@ -1025,6 +1104,76 @@ mod tests {
         ] {
             assert!(PublicOrigin::from_str(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn item_head_http_guards_the_revision_source_and_origin() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("note.plumb");
+        let source = "`# Heading\n   `- Original\n     continuation\n    `@ stable\n    `- Child\n   `- Sibling\n";
+        std::fs::write(&path, source).unwrap();
+        let workspace = WebWorkspace::load(root.path()).unwrap();
+        let id = workspace.document_id(&path).unwrap().to_string();
+        let note = workspace.note(&id).unwrap().unwrap();
+        let revision = note.revision.to_string();
+        let start = source.find("`- Original").unwrap();
+        let endpoint = format!("/api/item-head/{id}");
+        let read = format!("{endpoint}?revision={revision}&start={start}");
+        let (changes, mut published) = broadcast::channel(4);
+        let state = AppState {
+            workspace: Arc::new(RwLock::new(Arc::new(workspace))),
+            html_cache: Arc::new(Mutex::new(HashMap::new())),
+            changes,
+            current: None,
+            exclude: None,
+            allow_mutations: true,
+            public_origin: None,
+            listen_addr: "127.0.0.1:3000".parse().unwrap(),
+        };
+        let old = state.workspace.read().await.clone();
+        let app = router(state.clone());
+        let send = |revision: &str, source: &str, origin: &str| {
+            Request::put(&endpoint).header(header::CONTENT_TYPE, "application/json").header(header::ORIGIN, origin)
+                .body(Body::from(json!({"revision":revision, "start":start, "source":source}).to_string())).unwrap()
+        };
+        let good_origin = "http://127.0.0.1:3000";
+        let response = app.clone().oneshot(Request::get(&read).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(data["source"], "`- Original\n  continuation");
+
+        let locked = router(AppState { allow_mutations: false, ..state.clone() });
+        assert_eq!(locked.clone().oneshot(Request::get(&read).body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(locked.oneshot(send(&revision, "`- Updated", good_origin)).await.unwrap().status(), StatusCode::FORBIDDEN);
+        for (source, origin, expected) in [
+            ("`- Updated", "https://other.test", StatusCode::FORBIDDEN),
+            ("`- Invalid {", good_origin, StatusCode::UNPROCESSABLE_ENTITY),
+            ("`- New\n `- Would alter children", good_origin, StatusCode::UNPROCESSABLE_ENTITY),
+        ] {
+            let response = app.clone().oneshot(send(&revision, source, origin)).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        let noop = app.clone().oneshot(send(&revision, "`- Original\n  continuation", good_origin)).await.unwrap();
+        assert_eq!(noop.status(), StatusCode::OK);
+        assert_eq!(published.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+        let saved = app.clone().oneshot(send(&revision, "`- Updated\n   new line", good_origin)).await.unwrap();
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(saved.headers()["x-plumb-revision"], "2");
+        let saved: serde_json::Value = serde_json::from_slice(&to_bytes(saved.into_body(), 4096).await.unwrap()).unwrap();
+        let next = saved["revision"].as_str().unwrap();
+        assert_ne!(next, revision);
+        assert_eq!(published.try_recv().unwrap(), 2);
+        let updated = source.replace("`- Original\n     continuation", "`- Updated\n      new line");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+        assert_eq!(old.note(&id).unwrap().unwrap().revision.to_string(), revision);
+        assert_eq!(app.clone().oneshot(send(&revision, "`- Stale", good_origin)).await.unwrap().status(), StatusCode::CONFLICT);
+        std::fs::write(&path, "`- External\n").unwrap();
+        assert_eq!(app.clone().oneshot(send(next, "`- Would overwrite", good_origin)).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "`- External\n");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(app.oneshot(send(next, "`- Would recreate", good_origin)).await.unwrap().status(), StatusCode::CONFLICT);
+        assert!(!path.exists());
     }
 
     #[tokio::test]
