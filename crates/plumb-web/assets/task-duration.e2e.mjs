@@ -80,7 +80,10 @@ try {
     await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
     await command('Page.navigate', { url: `${base}/tasks` });
     await until(() => evaluate(`(${row})('Alpha')?.querySelector('.task-time-spent')?.textContent === 'Time spent: 1h'`), 'initial duration missing');
-    await evaluate(`(() => { document.querySelectorAll('.task-unfocused-group[aria-expanded="false"]').forEach(b => b.click()); })()`);
+    await evaluate(`(() => {
+      let toggle;
+      while ((toggle = document.querySelector('#task-list [aria-expanded="false"]'))) toggle.click();
+    })()`);
     await until(() => evaluate(`Boolean((${row})('Zero'))`), 'zero task hidden');
     assert.equal(await evaluate(`(${row})('Zero').querySelector('.task-time-spent').textContent`), 'Time spent: 0s');
     assert.equal(await evaluate(`(${row})('Project').querySelector('.task-time-spent').textContent`), 'Time spent: 0s');

@@ -68,7 +68,8 @@ try {
     const foldGroup = (path) => groupToggle(path).querySelector('.task-disclosure').click();
 
     await waitFor(() => document.querySelector('.task-row, .task-unfocused-files'));
-    document.querySelector('.task-unfocused-files[aria-expanded="false"]')?.click();
+    let toggle;
+    while ((toggle = document.querySelector('#task-list [aria-expanded="false"]'))) toggle.click();
     await waitFor(() => document.querySelector('.task-row'));
     const groups = Array.from(document.querySelectorAll('.task-document-toggle')).length;
     const parent = await waitFor(disclosureItem);

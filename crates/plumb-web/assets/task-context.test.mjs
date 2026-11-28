@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { captureTaskContext, reconcileTaskContext, taskQueryScope, taskSelectionRequest } from './task-context.js';
-import { taskListItems } from './task-tree.js';
+import { revealTasks, taskListItems } from './task-tree.js';
 
 const task = (key, extra = {}) => ({ key, path: 'a.plumb', documentId: 'a', locator: { kind: 'id', id: key }, revision: '1', ...extra });
 const folds = () => ({ documents: new Set(), tasks: new Set(), expandedGroups: new Set() });
-// These interaction fixtures model a user who already opened the root group.
+// Interaction fixtures start with every path opened, except explicit manual folds.
 const capture = (tasks, selected, collapsed = folds()) => {
-  collapsed.expandedGroups.add(JSON.stringify(['files']));
+  const expanded = {};
+  revealTasks(expanded, tasks, tasks);
+  collapsed.expandedNodes = new Set([...(collapsed.expandedNodes || []), ...(expanded.expandedNodes || [])]);
+  for (const key of expanded.expandedGroups || []) collapsed.expandedGroups.add(key);
   return captureTaskContext(tasks, selected, collapsed);
 };
 

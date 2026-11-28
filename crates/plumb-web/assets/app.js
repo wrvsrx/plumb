@@ -16,7 +16,7 @@ import {
   localDateKey,
 } from './agenda-state.js';
 import { EDITABLE_TASK_PROPERTIES, missingTaskProperties, taskTimeSpent } from './task-ui.js';
-import { revealTask, taskListItems } from './task-tree.js';
+import { revealTask, setTaskRowExpanded, taskListItems } from './task-tree.js';
 import { installTaskStickyContext } from './task-sticky.js';
 import { captureTaskContext, reconcileTaskContext, reconcileTaskViewport, taskQueryScope, taskSelectionRequest } from './task-context.js';
 import {
@@ -1601,9 +1601,8 @@ import {
     return button;
   }
 
-  function toggleTaskSubtree(key) {
-    if (state.collapsed.tasks.has(key)) state.collapsed.tasks.delete(key);
-    else state.collapsed.tasks.add(key);
+  function toggleTaskRow(item) {
+    setTaskRowExpanded(state.collapsed, item, item.collapsed);
     renderTaskRows();
   }
 
@@ -1633,9 +1632,7 @@ import {
     button.append(mark, label);
     button.title = `${countLabel(item.total, 'task')} in the current results`;
     button.addEventListener('click', () => {
-      if (state.collapsed.expandedGroups.has(item.key)) state.collapsed.expandedGroups.delete(item.key);
-      else state.collapsed.expandedGroups.add(item.key);
-      renderTaskRows();
+      toggleTaskRow(item);
       taskList.querySelector(`[data-group-key="${CSS.escape(item.key)}"]`)?.focus({ preventScroll: true });
     });
     return button;
@@ -1651,15 +1648,7 @@ import {
     heading.append(disclosureButton({
       expanded: !item.collapsed,
       label: `${item.collapsed ? 'Expand' : 'Collapse'} ${countLabel(item.total, 'task')}`,
-      onClick: () => {
-        const keys = [item.key, ...(item.contextKeys || [])].filter(Boolean);
-        if (item.kind === 'document') {
-          state.collapsed.documents.delete(item.path);
-          if (!item.collapsed) state.collapsed.documents.add(item.path);
-        } else if (!item.collapsed) state.collapsed.contexts.add(item.key);
-        if (item.collapsed) keys.forEach((key) => state.collapsed.contexts.delete(key));
-        renderTaskRows();
-      },
+      onClick: () => toggleTaskRow(item),
     }));
     const path = document.createElement('span');
     path.className = 'task-document-path';
@@ -1719,7 +1708,7 @@ import {
         label: item.collapsed
           ? `Expand ${countLabel(item.hiddenCount, 'hidden subtask')}`
           : `Collapse ${countLabel(item.childCount, 'subtask')}`,
-        onClick: () => toggleTaskSubtree(task.key),
+        onClick: () => toggleTaskRow(item),
       }));
     } else {
       const spacer = document.createElement('span');

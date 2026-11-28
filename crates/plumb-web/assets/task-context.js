@@ -18,6 +18,7 @@ export function captureTaskContext(tasks, selected, collapsed, selectedTask = nu
       contexts: new Set(collapsed.contexts),
       tasks: new Set(collapsed.tasks),
       expandedGroups: new Set(collapsed.expandedGroups),
+      expandedNodes: new Set(collapsed.expandedNodes),
     },
   };
 }
@@ -48,6 +49,7 @@ export function reconcileTaskContext(context, tasks, handoff = null, selectedTas
     contexts: new Set(context.collapsed.contexts),
     tasks: new Set(context.collapsed.tasks),
     expandedGroups: new Set(context.collapsed.expandedGroups),
+    expandedNodes: new Set(context.collapsed.expandedNodes),
   };
   const revisions = new Map(tasks.map((task) => [task.path, task.revision]));
   for (const key of collapsed.contexts) {
@@ -59,14 +61,16 @@ export function reconcileTaskContext(context, tasks, handoff = null, selectedTas
     const old = previous.get(key);
     if (old?.locator?.kind === 'offset' && !surviving(old)) collapsed.tasks.delete(key);
   }
-  for (const key of collapsed.expandedGroups) {
-    const [kind, owner] = JSON.parse(key);
-    const old = previous.get(owner);
-    if (kind === 'context') {
-      const [path, revision] = JSON.parse(owner);
-      if (revisions.has(path) && revisions.get(path) !== revision) collapsed.expandedGroups.delete(key);
+  for (const keys of [collapsed.expandedGroups, collapsed.expandedNodes]) {
+    for (const key of keys) {
+      const [kind, owner] = JSON.parse(key);
+      const old = previous.get(owner);
+      if (kind === 'context') {
+        const [path, revision] = JSON.parse(owner);
+        if (revisions.has(path) && revisions.get(path) !== revision) keys.delete(key);
+      }
+      if (kind === 'task' && old?.locator?.kind === 'offset' && !surviving(old)) keys.delete(key);
     }
-    if (kind === 'task' && old?.locator?.kind === 'offset' && !surviving(old)) collapsed.expandedGroups.delete(key);
   }
   // Preserve the visible frontier when focus grouping inserts new ancestors.
   revealTasks(collapsed, tasks, context.visible.map(surviving).filter(Boolean));

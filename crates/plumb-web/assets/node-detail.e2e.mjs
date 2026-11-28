@@ -98,7 +98,11 @@ try {
   async function openTasks(url = `${base}/tasks`) {
     await navigate(url);
     await until(() => evaluate(`Boolean(document.querySelector('.task-unfocused-files'))`), 'task group missing');
-    await evaluate(`document.querySelector('.task-unfocused-files[aria-expanded="false"]')?.click()`);
+    // This suite exercises details and scroll geometry on an open fixture.
+    await evaluate(`(() => {
+      let toggle;
+      while ((toggle = document.querySelector('#task-list [aria-expanded="false"]'))) toggle.click();
+    })()`);
   }
   for (const width of [1280, 390]) {
     await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });

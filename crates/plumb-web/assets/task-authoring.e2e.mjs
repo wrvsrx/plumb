@@ -28,9 +28,19 @@ function command(method, params = {}) {
   return new Promise((resolve) => pending.set(id, resolve));
 }
 
-await command('Page.navigate', {
-  url: process.env.PLUMB_E2E_URL || 'http://127.0.0.1:38922/tasks',
-});
+const url = new URL(process.env.PLUMB_E2E_URL || 'http://127.0.0.1:38922/tasks');
+const navigation = await command('Page.navigate', { url: url.href });
+assert.equal(navigation.result?.errorText, undefined);
+let ready = false;
+for (let attempt = 0; attempt < 100 && !ready; attempt += 1) {
+  const response = await command('Runtime.evaluate', {
+    expression: `location.origin === ${JSON.stringify(url.origin)} && location.pathname === ${JSON.stringify(url.pathname)} && document.readyState === 'complete'`,
+    returnByValue: true,
+  });
+  ready = response.result?.result?.value === true;
+  if (!ready) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+assert.ok(ready, 'Tasks page did not finish navigating');
 
 async function evaluate(expression) {
   const response = await command('Runtime.evaluate', {
@@ -51,7 +61,7 @@ await evaluate(`(async () => {
     }
     throw new Error('timed out waiting for browser state');
   };
-  await waitFor(() => !document.querySelector('#new-task').disabled);
+  await waitFor(() => document.querySelector('.task-row, .task-unfocused-group') && !document.querySelector('#new-task').disabled);
   document.querySelector('#new-task').click();
   const form = await waitFor(() => document.querySelector('.task-form'));
   const title = 'Browser authored task ' + Date.now();
@@ -64,7 +74,8 @@ await evaluate(`(async () => {
   form.elements.priority.value = '7';
   form.requestSubmit();
   await waitFor(() => !document.querySelector('.task-form') && /Task created/.test(document.querySelector('#notification').textContent));
-  document.querySelectorAll('.task-unfocused-group[aria-expanded="false"]').forEach(group => group.click());
+  let toggle;
+  while ((toggle = document.querySelector('#task-list [aria-expanded="false"]'))) toggle.click();
   const row = await waitFor(() => Array.from(document.querySelectorAll('.task-row')).find((candidate) => candidate.querySelector('strong')?.textContent === title));
   row.click();
   await waitFor(() => document.querySelector('.task-detail .edit-task'));

@@ -10,10 +10,6 @@
 // its whole descendant subtree and reports how many rows it hides, so the
 // collapsed row can still show what it stands for.
 
-function keySet(value) {
-  return value instanceof Set ? value : new Set();
-}
-
 // Count direct subtasks per parent among the records the current query
 // returned. Parents filtered out of the result set are not parents here: the
 // records the server returned are the only rows the list can fold.
@@ -105,7 +101,7 @@ function taskForest(tasks) {
       parent.taskChildCount = (parent.taskChildCount || 0) + (node.task ? 1 : node.taskChildCount || 0);
     }
   }
-  return { documents: [...documents.values()], nodes, parents };
+  return [...documents.values()];
 }
 
 function groupKey(parent) {
@@ -118,11 +114,10 @@ const displayTrees = new WeakMap();
 
 // Transform the presentation tree before flattening. Groups are real display
 // parents; source task parentKey/depth never changes.
-export function taskDisplayTree(tasks) {
+function taskProjection(tasks) {
   if (displayTrees.has(tasks)) return displayTrees.get(tasks);
-  const forest = taskForest(tasks);
   // A document task owns the file's tree; it replaces the virtual file row.
-  const documents = forest.documents.map((document) => (
+  const documents = taskForest(tasks).map((document) => (
     document.children.find((node) => node.task?.locator?.kind === 'document') || document
   ));
   // Compact only the retained structural tree, before focus groups hide branches.
@@ -155,28 +150,73 @@ export function taskDisplayTree(tasks) {
     });
     work.push(...focused);
   }
-  displayTrees.set(tasks, root.children);
-  return root.children;
+  const parents = new Map(), byTask = new Map();
+  work.push(root);
+  while (work.length) {
+    const parent = work.pop();
+    for (const child of parent.children) {
+      if (parent !== root) parents.set(child, parent);
+      if (child.task) byTask.set(child.task.key, child);
+      work.push(child);
+    }
+  }
+  const projection = { roots: root.children, parents, byTask };
+  displayTrees.set(tasks, projection);
+  return projection;
+}
+
+// Fold keys share the same stable task/file/context identities as group owners.
+function rowFoldKey(row) {
+  if (row.kind === 'context') return ['context', row.key];
+  if (row.task) return ['task', row.task.key];
+  return ['document', row.path];
+}
+
+function rowFolded(state, row) {
+  if (row.kind === 'group') return !state.expandedGroups?.has(row.key);
+  if (!row.children.length) return false;
+  const [kind, key] = rowFoldKey(row);
+  const manual = kind === 'task' ? state.tasks : kind === 'document' ? state.documents : state.contexts;
+  return manual?.has(key) || row.contextKeys?.some((alias) => state.contexts?.has(alias))
+    || (row.focusedCount === 0 && !state.expandedNodes?.has(JSON.stringify([kind, key])));
+}
+
+export function setTaskRowExpanded(state, row, expanded) {
+  if (row.kind === 'group') {
+    const groups = state.expandedGroups ||= new Set();
+    if (expanded) groups.add(row.key);
+    else groups.delete(row.key);
+    return;
+  }
+  const [kind, key] = rowFoldKey(row);
+  const manual = kind === 'task' ? (state.tasks ||= new Set())
+    : kind === 'document' ? (state.documents ||= new Set()) : (state.contexts ||= new Set());
+  const encoded = JSON.stringify([kind, key]);
+  const nodes = state.expandedNodes ||= new Set();
+  if (expanded) {
+    manual.delete(key);
+    for (const alias of row.contextKeys || []) state.contexts?.delete(alias);
+    nodes.add(encoded);
+  } else {
+    manual.add(key);
+    nodes.delete(encoded);
+  }
 }
 
 export function taskListItems(tasks, collapsed = {}) {
   const items = [];
-  const work = taskDisplayTree(tasks).map((node) => ({ node, depth: 0 })).reverse();
+  const work = taskProjection(tasks).roots.map((node) => ({ node, depth: 0 })).reverse();
   while (work.length) {
     const { node, depth, documentRow: ownerDocument } = work.pop();
     let documentRow = ownerDocument;
-    let folded;
+    const folded = Boolean(rowFolded(collapsed, node));
     if (node.kind === 'group') {
-      folded = !keySet(collapsed.expandedGroups).has(node.key);
       items.push({ ...node, depth, collapsed: folded });
       if (folded && documentRow) documentRow.hidden += node.total;
     } else if (node.kind === 'context') {
-      folded = [node.key, ...(node.contextKeys || [])].some((key) => keySet(collapsed.contexts).has(key));
       items.push({ ...node, depth, collapsed: folded, hidden: folded ? node.total : 0 });
       if (folded && documentRow) documentRow.hidden += node.total;
     } else if (!node.task) {
-      folded = keySet(collapsed.documents).has(node.path)
-        || (node.contextKeys || []).some((key) => keySet(collapsed.contexts).has(key));
       documentRow = {
         kind: 'document', path: node.path, total: node.total, depth,
         segments: node.segments, contextKeys: node.contextKeys,
@@ -185,7 +225,6 @@ export function taskListItems(tasks, collapsed = {}) {
       items.push(documentRow);
     } else {
       const childCount = node.taskChildCount || 0;
-      folded = childCount > 0 && keySet(collapsed.tasks).has(node.task.key);
       const hiddenCount = folded ? node.total - 1 : 0;
       if (documentRow) documentRow.hidden += hiddenCount;
       items.push({ kind: 'task', task: node.task, depth, childCount,
@@ -217,34 +256,19 @@ export function revealTask(collapsed, tasks, task) {
   return revealTasks(collapsed, tasks, task ? [task] : []);
 }
 
-// Share the forest/index for a whole visible frontier during reconciliation.
+// Reveal only ancestors of the target rows, using the same compacted and
+// grouped display tree as rendering. Shared ancestors are visited once.
 export function revealTasks(collapsed, tasks, targets) {
   if (!targets.length) return false;
-  const forest = taskForest(tasks);
-  const documents = new Map(forest.documents.map((node) => [node.path, node]));
-  const collapsedDocuments = keySet(collapsed.documents);
-  const collapsedTasks = keySet(collapsed.tasks);
-  const expanded = collapsed.expandedGroups ||= new Set();
+  const { parents, byTask } = taskProjection(tasks);
+  const visited = new Set();
   let changed = false;
-  const open = (key) => {
-    if (!expanded.has(key)) { expanded.add(key); changed = true; }
-  };
-  for (const task of targets) {
-    if (collapsedDocuments.delete(task.path)) changed = true;
-    let node = forest.nodes.get(task.key);
-    let ancestor = forest.parents.get(node);
-    while (ancestor) {
-      if (ancestor.task && collapsedTasks.delete(ancestor.task.key)) changed = true;
-      if (ancestor.kind === 'context' && keySet(collapsed.contexts).delete(ancestor.key)) changed = true;
-      ancestor = forest.parents.get(ancestor);
-    }
-    if (task.focused) continue;
-    const document = documents.get(task.path);
-    if (document && document.focusedCount === 0) open(FILES_GROUP);
-    while (node && node.focusedCount === 0) {
-      const parent = forest.parents.get(node);
-      if (parent?.focusedCount > 0) open(groupKey(parent));
-      node = parent;
+  for (const { key } of targets) {
+    for (let row = parents.get(byTask.get(key)); row && !visited.has(row); row = parents.get(row)) {
+      visited.add(row);
+      if (!rowFolded(collapsed, row)) continue;
+      setTaskRowExpanded(collapsed, row, true);
+      changed = true;
     }
   }
   return changed;

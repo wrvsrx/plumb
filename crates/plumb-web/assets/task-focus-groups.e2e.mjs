@@ -67,13 +67,16 @@ try {
       const collapsedBadge = file().querySelector('.task-focused-count').textContent;
       const collapsedRows = rows().length;
       file().querySelector('.task-disclosure').click();
-      // Expand all automatic groups. A subtree is shown as a whole, not another
-      // series of automatically folded unfocused descendants.
+      // Automatic groups reveal their immediate entries, not folded descendants.
       for (let i = 0; i < 10; i++) {
         const closed = document.querySelector('.task-unfocused-group[aria-expanded="false"]');
         if (!closed) break;
         closed.click();
       }
+      const groupsOpen = titles();
+      row('Quiet').querySelector('.task-disclosure[aria-expanded="false"]').click();
+      [...document.querySelectorAll('.task-document-root')].at(-1)
+        .querySelector('.task-disclosure[aria-expanded="false"]').click();
       const expanded = titles();
       row('Quiet child').querySelector('.task-row').click();
       await waitFor(() => document.querySelector('#task-panel .focus-task'));
@@ -87,7 +90,7 @@ try {
       const restored = titles();
       const history = document.querySelector('#task-panel .focus-interval-list');
       const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
-      return { initial, noNext, badge, groupCount, collapsedBadge, collapsedRows, expanded, focused, newBadge, filesStayedOpen, restored, history: Boolean(history), overflow };
+      return { initial, noNext, badge, groupCount, collapsedBadge, collapsedRows, groupsOpen, expanded, focused, newBadge, filesStayedOpen, restored, history: Boolean(history), overflow };
     })()`);
     assert.deepEqual(result.initial, ['Parent', 'Branch', 'Focused']);
     assert.equal(result.noNext, true);
@@ -95,6 +98,7 @@ try {
     assert.equal(result.collapsedBadge, '1 focused');
     assert.equal(result.collapsedRows, 0);
     assert.equal(result.groupCount, 3);
+    assert.deepEqual(result.groupsOpen, ['Parent', 'Branch', 'Focused', 'Quiet', 'Loose']);
     assert.deepEqual(result.expanded, ['Parent', 'Branch', 'Focused', 'Quiet', 'Quiet child', 'Loose', 'Other file']);
     assert.ok(result.focused.includes('Quiet child'));
     assert.equal(result.newBadge, '2 focused');
