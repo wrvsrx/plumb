@@ -1536,6 +1536,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn document_groups_sort_by_maximum_retained_priority_even_when_negative() {
+        for disk in [false, true] {
+            let mut workspace = if disk {
+                Workspace::with_sqlite_store(SqliteSemanticStore::open_in_memory().unwrap())
+            } else {
+                Workspace::new()
+            };
+            for (path, text) in [
+                ("a.plumb", "`= title Document task\n`= priority -10\n`+ task\n"),
+                (
+                    "b.plumb",
+                    "`- Lower\n `+ task\n `= priority -20\n`- Higher\n `+ task\n `= priority -5\n",
+                ),
+                ("y.plumb", "`= title Higher document task\n`= priority -1\n`+ task\n"),
+                ("z.plumb", "`- Default priority\n `+ task\n"),
+            ] {
+                if disk {
+                    workspace.insert_disk(path, 0, text).unwrap();
+                } else {
+                    workspace.insert(path, 0, text);
+                }
+            }
+
+            let page = workspace.query_task_tree_page(&query()).unwrap().value;
+            let sorted = page
+                .tasks
+                .iter()
+                .map(|task| (task.path.to_str().unwrap(), task.effective_priority))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                sorted,
+                [
+                    ("z.plumb", 0),
+                    ("y.plumb", -1),
+                    ("b.plumb", -5),
+                    ("b.plumb", -20),
+                    ("a.plumb", -10),
+                ]
+            );
+        }
+    }
+
     fn query() -> TaskPageQuery {
         TaskPageQuery {
             root: PathBuf::new(),

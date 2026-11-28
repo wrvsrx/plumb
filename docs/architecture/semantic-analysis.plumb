@@ -391,6 +391,8 @@
 
   Task cursor page 绑定 normalized filter、sort keys 与 workspace revision。cursor 是 opaque continuation identity， 不得解释为 row offset；失配或 stale cursor 必须拒绝。分页先在 lightweight typed facts 上完成 filter、tree aggregation 与 deterministic ordering，再只 decode 当前 page 的完整 records。一个 page 可以越过 requested task count 以保留当前 document 的完整 retained tree，但不能重复或跳过相邻 pages 的 document subtree。
 
+  按 Priority 排序时，非空文档组的排序权重是其保留任务的最大 effective priority。真实文档任务参与聚合；虚拟文件行不贡献权重，也不将负值抬到 0。只有实际任务缺省 priority 时才以 0 作为该任务的初始值。例如，同属未关注分组且无其它排序键时，权重为 -1 的文件组排在权重为 -10 的组之前，不受路径顺序影响。该规则只改变既有分页查询中的聚合值：沿用同一 snapshot、过滤结果、overlay 和 revision 失效规则；不增加索引输入、冷启动工作或每次查询的扫描范围。
+
   CEL task context 增加 document-local typed columns `"focused"（bool）与 `"focused_since"（nullable timestamp，类型与现有时间字段一致）；二者只由 task 自身的 focus interval history 与 closure state 派生，不需要 dependency 或 workspace lookup，因 而按普通 typed columns 绑定与投影，persistent store 也只把它们作为派生缓存列，不成为新的语义权威。
 
   `"next" 是 protocol-neutral 查询，把当前范围内的 task 分为两个独立结果区，两区来自同一 workspace snapshot 与同一查询 时刻。`"进行中" 包含所有 `"focused == true" 的 task（waiting 与 blocked 也算），按 `"focused_since" 升序把最久的排在前， 同一 instant 依次用 workspace-relative path、source position 稳定排序，并展示 title、位置、workflow state 与等待原因、 关注起点；该区不被候选上限截断，可以有界分页，但必须同时给出总数与继续查看入口。`"待开工" 只含 `"state == ready && focused == false" 且相关语义事实有效的 task，按现有 effective priority 降序排列（priority 传播在过滤 focused 之前、按完整依赖关系计算），同一优先级依次用 workspace-relative path、source position 稳定排序，默认最多 3 条并允许请求 1–10 条，上限严格按 task 计数、不因保留 document 或 subtree 而超出，结果全局平铺并携带 document 与 parent task 路径作为上下文；进行中数量不扣减候选名额，除 effective priority 外不引入 due、历史关注时长或 fuzzy relevance 等额外评分。

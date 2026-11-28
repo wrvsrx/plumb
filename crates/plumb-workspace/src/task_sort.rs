@@ -89,8 +89,7 @@ pub fn sort_task_records_by<T>(
                     .iter()
                     .map(|child| child.priority)
                     .max()
-                    .unwrap_or_default()
-                    .max(0),
+                    .expect("document groups contain at least one task"),
                 due: children.iter().filter_map(|child| child.due).min(),
                 relevance: children.iter().filter_map(|child| child.relevance).max(),
                 children,
