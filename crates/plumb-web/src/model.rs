@@ -2055,7 +2055,7 @@ mod tests {
         // A memory-only model cannot publish a refreshed disk snapshot.
         let mut web = WebWorkspace::from_workspace(root.path(), memory, 1).unwrap();
         let id = web.document_id(&path).unwrap().to_owned();
-        assert!(matches!(web.save_item_source(&id, 12, 0, "`- Written"),
+        assert!(matches!(web.save_item_source(&id, 12, 0, plumb_workspace::ItemSourcePart::Head, "`- Written"),
             Err(ItemMutationError::WrittenButNotPublished(_))));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "`- Written\n");
         assert_eq!(web.revision(), 1);
@@ -2089,7 +2089,7 @@ mod tests {
             RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.set(0));
             assert_eq!(resource_names(&workspace), ["a.png"]);
             for _ in 0..2 {
-                assert_eq!(workspace.item_source(&id, revision, start).unwrap(), "`- `->{a.png}");
+                assert_eq!(workspace.item_source(&id, revision, start, plumb_workspace::ItemSourcePart::Head).unwrap(), "`- `->{a.png}");
             }
             assert_eq!(workspace.documents[&note].materializations.load(Ordering::Relaxed), 2);
             assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 0);
@@ -2097,12 +2097,12 @@ mod tests {
             std::fs::write(&other, "changed unrelated\n").unwrap();
             workspace.refresh_document(&other, 2).unwrap();
             assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 1);
-            let (revision, change) = workspace.save_item_source(&id, revision, start, "`- `->{b.png}").unwrap();
-            assert!(change.is_some());
+            let (revision, change) = workspace.save_item_source(&id, revision, start, plumb_workspace::ItemSourcePart::Head, "`- `->{b.png}").unwrap();
+            assert_eq!(change.len(), 1);
             let expected: &[&str] = if unrelated == 1 { &["b.png"] } else { &["a.png", "b.png"] };
             assert_eq!(resource_names(&workspace), expected);
             assert_eq!(resource_names(&old), ["a.png"]);
-            assert_eq!(workspace.item_source(&id, revision, start).unwrap(), "`- `->{b.png}");
+            assert_eq!(workspace.item_source(&id, revision, start, plumb_workspace::ItemSourcePart::Head).unwrap(), "`- `->{b.png}");
             assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 2);
             assert!(workspace.documents.iter().all(|(path, doc)| path == &note || doc.materializations.load(Ordering::Relaxed) == 0));
             let cold = WebWorkspace::load(root.path()).unwrap();

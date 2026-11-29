@@ -994,35 +994,45 @@ import {
     return characters.length > 48 ? `${characters.slice(0, 47).join('')}…` : title;
   }
 
-  // Only the actual edit proves how a locator in its old revision moves.
-  function itemHeadOffset(offset, change) {
-    if (offset == null || offset <= change.start) return offset;
-    return offset >= change.end ? offset + change.byteDelta : undefined;
+  // All edit ranges are in the old revision. Accumulate deltas without
+  // comparing a moved offset against another old range.
+  function itemEditOffset(offset, changes, retainedHeadStart) {
+    if (offset == null) return offset;
+    let delta = 0;
+    for (const { start, end, byteDelta } of changes) {
+      if (offset < start) break;
+      if (offset >= end) delta += byteDelta; // includes insertion at offset
+      else if (offset !== start || offset !== retainedHeadStart) return undefined;
+    }
+    return offset + delta;
   }
 
-  function refreshAfterItemHead(result, detail, view, keepDetail) {
+  function refreshAfterItemEdit(result, detail, view, keepDetail, remap) {
     const sameRevision = (node) => node?.documentId === detail.id && node.revision === detail.revision;
     let taskHandoff = null;
     let eventRevision = null;
     if (view === 'tasks') {
       const task = taskByKey(state.tasks, state.selectedTask);
       if (sameRevision(task) && task.locator.kind === 'offset') {
-        const offset = itemHeadOffset(task.locator.offset, result.change);
+        const offset = remap(task.locator.offset);
         if (offset !== undefined) taskHandoff = {
           from: task.key, fromRevision: task.revision,
           to: `${task.documentId}:${offset}`, revision: result.revision,
         };
       }
-      if (sameRevision(state.taskContext)) state.taskContext = {
-        ...state.taskContext, start: detail.start, revision: result.revision,
-      };
+      if (sameRevision(state.taskContext)) {
+        const start = remap(state.taskContext.start);
+        state.taskContext = start === undefined ? null : {
+          ...state.taskContext, start, revision: result.revision,
+        };
+      }
     } else if (view === 'agenda') {
       const event = state.events?.events.find((entry) => entry.key === state.selectedEvent);
       if (sameRevision(event)) {
         eventRevision = result.revision;
-        const offset = itemHeadOffset(event.locator.start, result.change);
-        if (offset !== undefined && offset !== event.locator.start) {
-          state.selectedEvent = `${event.documentId}:${offset}`;
+        const offset = remap(event.locator.start);
+        if (offset !== event.locator.start) {
+          state.selectedEvent = offset === undefined ? null : `${event.documentId}:${offset}`;
           updateUrl();
         }
       }
@@ -1030,18 +1040,20 @@ import {
     return runViewQuery(view, { taskHandoff, eventRevision, keepDetail });
   }
 
-  function openItemHeadEditor(button, detail, start, onSave) {
+  function openItemEditor(button, detail, start, properties, onSave) {
     if (document.querySelector('.item-head-editor')) return;
     const endpoint = `${config.itemHeadApiBase}${encodeURIComponent(detail.id)}`;
-    const locator = { revision: detail.revision, start };
+    const locator = { revision: detail.revision, start, ...(properties ? { properties: true } : {}) };
     const dialog = document.createElement('dialog');
     dialog.className = 'item-head-editor';
     dialog.setAttribute('aria-labelledby', 'item-head-editor-title');
     dialog.innerHTML = `
       <form>
-        <h2 id="item-head-editor-title">Edit item source</h2>
-        <label for="item-head-source">Plumb source</label>
-        <p id="item-head-description">Only this item's head is editable. Its children and properties are kept.</p>
+        <h2 id="item-head-editor-title">${properties ? 'Edit properties' : 'Edit item source'}</h2>
+        <label for="item-head-source">${properties ? 'Plumb property source' : 'Plumb source'}</label>
+        <p id="item-head-description">${properties
+          ? 'Edit the direct property blocks (=) and their values. Leave empty to remove the properties. The item text, ID (@), facets (+), and other children stay unchanged.'
+          : 'Only this item’s head is editable. Its children and properties are kept.'}</p>
         <textarea id="item-head-source" aria-describedby="item-head-description" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea>
         <p class="item-head-message" role="status" aria-live="polite">Loading source…</p>
         <div class="item-head-actions"><button type="button" class="cancel-item-head">Cancel</button><button type="submit" disabled>Save</button></div>
@@ -1096,7 +1108,7 @@ import {
         }
         const result = await response.json();
         dialog.close();
-        if (result.changed) await onSave(result, response);
+        if (result.changes.length) await onSave(result, response, properties ? undefined : start);
       } catch (failure) {
         error.textContent = failure.message || 'Cannot save the item.';
         input.focus();
@@ -1111,20 +1123,25 @@ import {
     });
   }
 
-  function installItemHeadControls(content, actions, detail, onSave) {
-    const control = (start) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'edit-item-head';
-      button.textContent = 'Edit item';
-      button.addEventListener('click', () => openItemHeadEditor(button, detail, start, onSave));
-      return button;
+  function installItemEditControls(content, actions, detail, onSave) {
+    const controls = (start) => {
+      const group = document.createElement('span');
+      group.className = 'item-edit-controls';
+      for (const properties of [false, true]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = properties ? 'edit-item-properties' : 'edit-item-head';
+        button.textContent = properties ? 'Edit properties' : 'Edit item';
+        button.addEventListener('click', () => openItemEditor(button, detail, start, properties, onSave));
+        group.append(button);
+      }
+      return group;
     };
-    if (Number.isSafeInteger(detail.editableItemStart)) actions.append(control(detail.editableItemStart));
+    if (Number.isSafeInteger(detail.editableItemStart)) actions.append(controls(detail.editableItemStart));
     for (const locator of content.querySelectorAll('span.plumb-item-edit-locator[data-plumb-edit-start]')) {
       const offset = locator.dataset.plumbEditStart;
       const start = Number(offset);
-      if (/^[0-9]+$/.test(offset) && Number.isSafeInteger(start)) locator.replaceWith(control(start));
+      if (/^[0-9]+$/.test(offset) && Number.isSafeInteger(start)) locator.replaceWith(controls(start));
     }
   }
 
@@ -1218,15 +1235,17 @@ import {
         renderChildTaskNavigation(facets, detail.children || []);
         if (config.itemHeadApiBase) {
           const view = state.view;
-          installItemHeadControls(content, article.querySelector('.note-actions'), detail, async (result, response) => {
+          installItemEditControls(content, article.querySelector('.note-actions'), detail, async (result, response, retainedHeadStart) => {
             const isCurrent = () => state.view === view && host.contains(article);
             queueRevision(state.workspaceRevision, response.headers.get('x-plumb-revision'));
             if (!isCurrent()) return;
+            const remap = (offset) => itemEditOffset(offset, result.changes, retainedHeadStart);
+            const start = remap(detail.start);
             // A selected Task/Event has its own detail renderer. A breadcrumb
             // or document opened inside the view keeps its shared node detail.
-            await refreshAfterItemHead(result, detail, view, !task && !event ? isCurrent : null);
-            if (isCurrent()) renderNodeDetail(host, {
-              documentId: detail.id, revision: result.revision, start: detail.start, title: detail.title,
+            await refreshAfterItemEdit(result, detail, view, !task && !event && start !== undefined ? isCurrent : null, remap);
+            if (isCurrent() && start !== undefined) renderNodeDetail(host, {
+              documentId: detail.id, revision: result.revision, start, title: detail.title,
             }, { fragment });
           });
         }

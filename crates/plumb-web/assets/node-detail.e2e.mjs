@@ -49,7 +49,7 @@ try {
   await writeFile(join(root, 'event-parent.plumb'), '`= title Event context\n\n`- 2026-11-13T12:00:00Z Context event\n `+ event\n `@ context-event\n `- Follow up meeting\n  `+ task\n  `@ event-child\n');
   await writeFile(join(root, 'other.plumb'), '`= title Ordinary\n\nOther `!{document}.\n');
   const itemPath = join(root, 'item-editor.plumb');
-  const itemFixture = '`= title Item editor\n\n`# Heading\n   `- Original\n     continuation\n    `@ original\n    `- Kept child\n   `- Kept neighbor\n\n`- Source task\n `+ task\n `- Task child\n\n`# Agenda section\n `- 2026-11-13T12:00:00Z Source event\n  `+ event\n  `- Event child\n';
+  const itemFixture = '`= title Item editor\n\n`# Heading\n   `- Original\n     continuation\n    `@ original\n    `- Kept child\n   `- Kept neighbor\n\n`- Source task\n `= custom before\n `+ task\n `= review later\n `- Task child\n\n`# Agenda section\n `- 2026-11-13T12:00:00Z Source event\n  `+ event\n  `- Event child\n';
   await writeFile(itemPath, itemFixture);
   await writeFile(join(root, 'image.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>');
   start(process.env.PLUMB_E2E_BINARY || fileURLToPath(new URL('../../../target/debug/plumb', import.meta.url)),
@@ -270,14 +270,39 @@ try {
   assert.equal(await evaluate(`${input}.value`), '`- Draft from browser');
   assert.equal(await readFile(itemPath, 'utf8'), external);
   await evaluate(`${editor}.querySelector('.cancel-item-head').click()`);
+  await until(() => evaluate(`!${editor}`), 'old editor did not close');
   const editItem = async (control, oldSource, newSource) => {
     await until(() => evaluate(`Boolean(document.querySelector('${control}'))`), `${control} missing`);
-    await evaluate(`document.querySelector('${control}').click()`);
+    await evaluate(`window.itemEditControl = document.querySelector('${control}'); window.itemEditControl.click()`);
     await until(editorReady, `${control} source missing`);
-    assert.equal(await evaluate(`${input}.value`), oldSource);
+    const source = await evaluate(`${input}.value`);
+    assert.equal(control.endsWith('properties') ? source.replace(/\n+/g, '\n').trimEnd() : source, oldSource);
     await evaluate(`${input}.value = ${JSON.stringify(newSource)}; ${submit}`);
-    await until(() => evaluate(`!${editor} && Boolean(document.querySelector('${control}'))`), `${control} did not reload`);
+    await until(() => evaluate(`!${editor} && !window.itemEditControl.isConnected && Boolean(document.querySelector('${control}'))`), `${control} did not reload`);
   };
+
+  const graphProperties = '#note-panel li .edit-item-properties';
+  const propertySource = '`= custom\n `= nested value';
+  await evaluate(`window.graphPropertyButton = document.querySelector('${graphProperties}'); window.graphPropertyButton.click()`);
+  await until(editorReady, 'Graph property source missing');
+  assert.equal(await evaluate(`${editor}.querySelector('h2').textContent`), 'Edit properties');
+  assert.equal(await evaluate(`${input}.value`), '');
+  for (const protectedSource of ['`@ changed', '`+ task', '`- Would replace child']) {
+    await evaluate(`${input}.value = ${JSON.stringify(protectedSource)}; ${submit}`);
+    await until(() => evaluate(`${editor}?.open && !${editor}.querySelector('[type="submit"]').disabled && Boolean(${editor}.querySelector('.item-head-message').textContent)`), 'protected source was not rejected');
+    assert.equal(await evaluate(`${input}.value`), protectedSource);
+    assert.equal(await readFile(itemPath, 'utf8'), external);
+  }
+  await evaluate(`${input}.value = ${JSON.stringify(propertySource)}; ${submit}`);
+  await until(() => evaluate(`!${editor} && !window.graphPropertyButton.isConnected && Boolean(document.querySelector('${graphProperties}'))`), 'Graph property save did not refresh its preview');
+  const withGraphProperties = await readFile(itemPath, 'utf8');
+  assert.match(withGraphProperties, /^    `= custom\n(?:\n)*     `= nested value$/m);
+  assert.match(withGraphProperties, /^    `@ original$/m);
+  assert.match(withGraphProperties, /^    `- Kept child\n   `- Kept neighbor$/m);
+  await evaluate(`document.querySelector('${graphProperties}').click()`);
+  await until(editorReady, 'saved nested value could not be reopened');
+  assert.equal((await evaluate(`${input}.value`)).replace(/\n+/g, '\n').trimEnd(), propertySource);
+  await evaluate(`${editor}.querySelector('.cancel-item-head').click()`);
 
   await openTasks(`${base}/tasks?q=${encodeURIComponent('Source task')}`);
   await select('Source task');
@@ -291,6 +316,13 @@ try {
   await editItem('#task-panel .note-content .edit-item-head', '`- Task child', '`- Updated task child');
   await until(() => evaluate(`document.querySelector('#task-panel .note-content')?.textContent.includes('Updated task child')`), 'nested task detail did not refresh');
   assert.equal(await evaluate(`document.querySelector('#task-panel h1').textContent`), '改过的更长任务');
+  // The first property changes the anonymous task's facet offset; the second
+  // follows that facet and must not be counted in its remapping.
+  await editItem('#task-panel .note-actions .edit-item-properties', '`= custom before\n`= review later', '`= custom substantially longer\n`= review done');
+  assert.equal(await evaluate(`document.querySelector('#task-panel h1').textContent`), '改过的更长任务');
+  assert.ok(await evaluate(`document.querySelector('#task-panel .note-content').textContent.includes('Updated task child')`));
+  const withTaskProperties = await readFile(itemPath, 'utf8');
+  assert.match(withTaskProperties, /^ `= custom substantially longer\n\n* `\+ task\n\n* `= review done\n\n* `- Updated task child$/m);
 
   await navigate(`${base}/agenda`);
   const sourceEvent = `[...document.querySelectorAll('.event-row')].find(row => row.querySelector('strong')?.textContent === 'Source event')`;
@@ -306,12 +338,14 @@ try {
   await until(() => evaluate(`document.querySelector('#event-panel h1')?.textContent === 'Renamed agenda section' && document.querySelector('.event-row.selected strong')?.textContent === 'Updated event'`), 'editing an ancestor lost the current detail or shifted event selection');
   const stale = new URLSearchParams({ selected: eventBefore.key, selected_revision: eventBefore.revision });
   assert.equal((await fetch(`${base}/api/events?${stale}`)).status, 409);
-  assert.equal(await readFile(itemPath, 'utf8'), external
-    .replace('Source task', '改过的更长任务')
-    .replace('Task child', 'Updated task child')
+  assert.equal(await readFile(itemPath, 'utf8'), withTaskProperties
     .replace('12:00:00Z Source event', '13:00:00Z Updated event')
     .replace('Agenda section', 'Renamed agenda section'));
-  console.log('Unified node detail and item editor checks passed for Graph, Tasks and Agenda.');
+  await editItem('#event-panel .note-actions .edit-item-properties', '', '`= custom agenda');
+  assert.equal(await evaluate(`document.querySelector('#event-panel h1').textContent`), 'Renamed agenda section');
+  assert.equal(await evaluate(`document.querySelector('.event-row.selected strong')?.textContent`), 'Updated event');
+  assert.match(await readFile(itemPath, 'utf8'), /^ `= custom agenda\n\n* `- 2026-11-13T13:00:00Z Updated event\n  `\+ event\n  `- Event child$/m);
+  console.log('Unified node detail, item source, and item property checks passed for Graph, Tasks and Agenda.');
 
 } finally {
   socket?.close();

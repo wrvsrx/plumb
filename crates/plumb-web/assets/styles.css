@@ -530,7 +530,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .node-facets { margin-bottom: 24px; }
 .node-detail .note-content { overflow-wrap: anywhere; }
 .node-content-error { color: var(--red); }
-.node-detail .note-content .edit-item-head { margin-inline-start: .6em; padding: 2px 7px; min-height: 28px; font-size: .78rem; vertical-align: middle; }
+.item-edit-controls { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 100%; vertical-align: middle; }
+.node-detail .note-content .item-edit-controls { margin-inline-start: .6em; vertical-align: middle; }
+.node-detail .note-content .item-edit-controls button { padding: 2px 7px; min-height: 28px; font-size: .78rem; }
+@media (pointer: coarse) {
+  .node-detail .note-content .item-edit-controls button { min-height: 36px; }
+}
 .item-head-editor { width: min(48rem, calc(100% - 24px)); max-height: calc(100% - 24px); border: 1px solid var(--border); border-radius: 8px; padding: 18px; color: var(--ink); background: var(--paper); }
 .item-head-editor::backdrop { background: #0007; }
 .item-head-editor h2 { margin: 0 0 .6em; font-size: 1.2rem; }

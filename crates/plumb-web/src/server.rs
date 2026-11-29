@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use clap::Args;
 use notify::{RecursiveMode, Watcher};
 use plumb_semantics::TaskStatus;
-use plumb_workspace::resolve_workspace_root;
+use plumb_workspace::{resolve_workspace_root, ItemSourcePart};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
@@ -656,6 +656,14 @@ fn parse_graph_query(raw: &str) -> Result<GraphQuery, String> {
 struct ItemHeadLocator {
     revision: String,
     start: usize,
+    #[serde(default)]
+    properties: bool,
+}
+
+impl ItemHeadLocator {
+    fn part(&self) -> ItemSourcePart {
+        if self.properties { ItemSourcePart::Properties } else { ItemSourcePart::Head }
+    }
 }
 
 #[derive(Deserialize)]
@@ -677,7 +685,7 @@ async fn read_item_head(
         return (StatusCode::BAD_REQUEST, "invalid document revision").into_response();
     };
     let workspace = state.workspace.read().await.clone();
-    match tokio::task::spawn_blocking(move || workspace.item_source(&id, revision, locator.start)).await {
+    match tokio::task::spawn_blocking(move || workspace.item_source(&id, revision, locator.start, locator.part())).await {
         Ok(Ok(source)) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({"source": source}))).into_response(),
         Ok(Err(error)) => item_error_response(error),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
@@ -702,21 +710,21 @@ async fn save_item_head(
     let result = tokio::task::spawn_blocking(move || {
         let before = snapshot.revision();
         let result = Arc::make_mut(&mut snapshot).save_item_source(
-            &save_id, previous_revision, request.locator.start, &request.source,
+            &save_id, previous_revision, request.locator.start, request.locator.part(), &request.source,
         );
         let workspace_revision = snapshot.revision();
         if workspace_revision != before {
             let _ = changes.send(workspace_revision);
         }
-        result.map(|(revision, change)| (revision, change, workspace_revision))
+        result.map(|(revision, edits)| (revision, edits, workspace_revision))
     }).await;
     match result {
-        Ok(Ok((revision, change, workspace_revision))) => {
-            if change.is_some() {
+        Ok(Ok((revision, edits, workspace_revision))) => {
+            if !edits.is_empty() {
                 state.html_cache.lock().await.remove(&(id, previous_revision));
             }
             ([("x-plumb-revision", workspace_revision.to_string())], Json(json!({
-                "revision": revision.to_string(), "changed": change.is_some(), "change": change,
+                "revision": revision.to_string(), "changed": !edits.is_empty(), "changes": edits,
             }))).into_response()
         }
         Ok(Err(error)) => item_error_response(error),
@@ -1173,7 +1181,7 @@ mod tests {
         assert_eq!(published.try_recv().unwrap(), 2);
         let old_head = "`- Original\n     continuation";
         let new_head = "`- Updated\n      new line";
-        assert_eq!(saved["change"], json!({
+        assert_eq!(saved["changes"][0], json!({
             "start": start, "end": start + old_head.len(),
             "byteDelta": new_head.len() as isize - old_head.len() as isize,
         }));
@@ -1181,6 +1189,35 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
         assert_eq!(old.note(&id).unwrap().unwrap().revision.to_string(), revision);
         assert_eq!(app.clone().oneshot(send(&revision, "`- Stale", good_origin)).await.unwrap().status(), StatusCode::CONFLICT);
+
+        let property_write = |revision: &str, source: &str, origin: &str| {
+            Request::put(&endpoint).header(header::CONTENT_TYPE, "application/json").header(header::ORIGIN, origin)
+                .body(Body::from(json!({"revision":revision, "start":start, "source":source, "properties": true}).to_string())).unwrap()
+        };
+        let property_read = format!("{endpoint}?revision={next}&start={start}&properties=true");
+        let response = app.clone().oneshot(Request::get(property_read).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(data["source"], "");
+        let noop = app.clone().oneshot(property_write(next, "", good_origin)).await.unwrap();
+        assert_eq!(noop.status(), StatusCode::OK);
+        let data: serde_json::Value = serde_json::from_slice(&to_bytes(noop.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(data["changes"], json!([]));
+        assert_eq!(published.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+        for (revision, fragment, origin, status) in [
+            (next, "`= custom data", "https://other.test", StatusCode::FORBIDDEN),
+            (&revision, "`= custom data", good_origin, StatusCode::CONFLICT),
+            (next, "`= custom data\n`@ changed", good_origin, StatusCode::UNPROCESSABLE_ENTITY),
+        ] {
+            assert_eq!(app.clone().oneshot(property_write(revision, fragment, origin)).await.unwrap().status(), status);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+        let property = app.clone().oneshot(property_write(next, "`= custom data", good_origin)).await.unwrap();
+        assert_eq!(property.status(), StatusCode::OK);
+        assert_eq!(published.try_recv().unwrap(), 3);
+        let changed: serde_json::Value = serde_json::from_slice(&to_bytes(property.into_body(), 4096).await.unwrap()).unwrap();
+        let next = changed["revision"].as_str().unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("    `= custom data\n"));
         std::fs::write(&path, "`- External\n").unwrap();
         assert_eq!(app.clone().oneshot(send(next, "`- Would overwrite", good_origin)).await.unwrap().status(), StatusCode::CONFLICT);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "`- External\n");

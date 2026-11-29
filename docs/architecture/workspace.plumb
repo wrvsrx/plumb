@@ -193,4 +193,6 @@
 
  读取和保存仅允许 mutation-enabled serve，保存沿用同源检查。保存比较所选 revision 和磁盘内容，冲突不自动重试。通过校验后原子替换文件；成功发布时仅更新该文档对应的 index contribution，发送带新 snapshot revision 的通知。保存返回本次 edit 的旧 byte range、长度变化和新文档 revision；同一页面按该结果刷新当前详情和列表，不重新导航。只有与保存前文档和 revision 相同的已选位置可按该 edit 重定位；匿名任务沿用现有的 revision-guarded selection handoff；Agenda 使用返回的新文档 revision 校验重定位后的事件。编辑正文中的子项时保留当前打开的详情；用户另行切换选择时不抢回。若文件已经写入但索引未能发布，显式报告已写盘但未发布，保留草稿，不宣称写盘失败。新旧 snapshot 可隔离读取；过期、删除、pending 或当前 invalid 的 owner 不回退 last-valid。
 
+ 同一共享详情为 item 提供独立的 Edit properties 入口，与 Edit item 的 head 编辑使用同一 revision guard、草稿和保存流程。属性读取按需，范围仅为该 item 的直接属性及值子树（见 authoring）。响应返回有序的旧 byte ranges 与长度变化，依次映射已知来源位置；未受影响的条目定位与冲突保护不变。属性编辑不增加冷启动、跨文档读取依赖或全库扫描，发布仍为单文档 contribution；规定测试覆盖多个分隔属性、无属性时新增、拒绝 ID/facet/正文以及任务或事件选择保留。
+
  输入只依赖被索引的文档身份、该文档 source/revision、item start、提交片段与写入权限。按 indexed document identity 定位；冷启动复用已有 Web workspace 和缓存初始化，不新增预扫描。显式读取/写入的解析工作限于目标文档和提交片段；预览的 item locator 随已渲染内容生成。字节相同的保存不发布 revision。提交新修订只替换目标文档的 contribution 和依赖它的 derived facts，不重扫其它文档。测试覆盖 cold parity、重复读取、无关文档增长或修改、本地更新、冲突、删除与旧 snapshot 隔离；不新增跨请求树或草稿缓存。

@@ -1,5 +1,5 @@
 use super::*;
-use plumb_workspace::ItemHeadError;
+use plumb_workspace::{ItemSourceError, ItemSourcePart};
 use std::io::Write;
 
 #[derive(Debug)]
@@ -13,18 +13,18 @@ pub(crate) enum ItemMutationError {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ItemHeadChange {
+pub(crate) struct ItemSourceChange {
     start: usize,
     end: usize,
     byte_delta: isize,
 }
 
-impl From<ItemHeadError> for ItemMutationError {
-    fn from(error: ItemHeadError) -> Self {
+impl From<ItemSourceError> for ItemMutationError {
+    fn from(error: ItemSourceError) -> Self {
         match error {
-            ItemHeadError::StaleRevision => Self::Conflict,
-            ItemHeadError::Unavailable => Self::Unavailable,
-            ItemHeadError::InvalidSource(error) => Self::InvalidSource(error.to_string()),
+            ItemSourceError::StaleRevision => Self::Conflict,
+            ItemSourceError::Unavailable => Self::Unavailable,
+            ItemSourceError::InvalidSource(error) => Self::InvalidSource(error),
         }
     }
 }
@@ -39,8 +39,8 @@ impl WebWorkspace {
         self.document_entry(path).map_err(ItemMutationError::Io)?.ok_or(ItemMutationError::Unavailable)
     }
 
-    pub(crate) fn item_source(&self, id: &str, revision: i64, start: usize) -> Result<String, ItemMutationError> {
-        Ok(self.item_entry(id, revision)?.item_head_source(revision, start)?)
+    pub(crate) fn item_source(&self, id: &str, revision: i64, start: usize, part: ItemSourcePart) -> Result<String, ItemMutationError> {
+        Ok(self.item_entry(id, revision)?.item_source(revision, start, part)?)
     }
 
     pub(crate) fn save_item_source(
@@ -48,18 +48,18 @@ impl WebWorkspace {
         id: &str,
         revision: i64,
         start: usize,
+        part: ItemSourcePart,
         source: &str,
-    ) -> Result<(i64, Option<ItemHeadChange>), ItemMutationError> {
+    ) -> Result<(i64, Vec<ItemSourceChange>), ItemMutationError> {
         let entry = self.item_entry(id, revision)?;
-        let Some(edit) = entry.replace_item_head_source(revision, start, source)? else {
-            return Ok((revision, None));
+        let Some(edit) = entry.replace_item_source(revision, start, part, source)? else {
+            return Ok((revision, Vec::new()));
         };
-        let head = &edit.document_changes[0].edits[0];
-        let geometry = ItemHeadChange {
-            start: head.range.start,
-            end: head.range.end,
-            byte_delta: head.new_text.len() as isize - head.range.len() as isize,
-        };
+        let geometry = edit.document_changes.iter().flat_map(|change| &change.edits).map(|edit| ItemSourceChange {
+            start: edit.range.start,
+            end: edit.range.end,
+            byte_delta: edit.new_text.len() as isize - edit.range.len() as isize,
+        }).collect();
         let path = &entry.path;
         let updated = apply_guarded_edit(entry.parsed.source().to_owned(), path, revision, edit, "item")
             .map_err(ItemMutationError::Io)?;
@@ -84,7 +84,7 @@ impl WebWorkspace {
                 "the document changed again before the saved revision was published".into(),
             ));
         }
-        Ok((current.revision, Some(geometry)))
+        Ok((current.revision, geometry))
     }
 }
 
