@@ -619,6 +619,27 @@ pub fn edit_green_owner_children(
     changes: &[ChildEdit],
     ranking: ChildRanking<'_>,
 ) -> Result<Vec<TextEdit>, EditError> {
+    edit_owner_children(document, owner, changes, ranking, false)
+}
+
+/// Apply a child transaction only if all unedited direct children keep their
+/// exact source ranges (rebased by the edits) under the original owner.
+pub fn edit_green_owner_children_preserving_unedited(
+    document: &GreenDocument,
+    owner: Range<usize>,
+    changes: &[ChildEdit],
+    ranking: ChildRanking<'_>,
+) -> Result<Vec<TextEdit>, EditError> {
+    edit_owner_children(document, owner, changes, ranking, true)
+}
+
+fn edit_owner_children(
+    document: &GreenDocument,
+    owner: Range<usize>,
+    changes: &[ChildEdit],
+    ranking: ChildRanking<'_>,
+    preserve_unedited: bool,
+) -> Result<Vec<TextEdit>, EditError> {
     if !document.is_valid() {
         return Err(EditError::GeneratedInvalid);
     }
@@ -720,8 +741,37 @@ pub fn edit_green_owner_children(
     let edits = merge_touching_insertions(edits);
     if !edits.is_empty() {
         let edited = apply_text_edits(source.clone(), edits.clone())?;
-        if !plumb_syntax::parse(edited).is_valid() {
+        let updated = plumb_syntax::parse(edited);
+        if !updated.is_valid() {
             return Err(EditError::GeneratedInvalid);
+        }
+        if preserve_unedited {
+            let owner = crate::head::owner_at_start(&updated.syntax.blocks, local.start)
+                .ok_or(EditError::GeneratedInvalid)?;
+            let added = changes.iter().filter(|change| matches!(change, ChildEdit::Insert(_))).count();
+            if owner.content.range != owner_block.content.range
+                || owner.children.len() != remaining.len() + added
+            {
+                return Err(EditError::GeneratedInvalid);
+            }
+            let mut next_edits = edits.iter().peekable();
+            let mut delta = 0isize;
+            for index in remaining.into_iter().filter(|index| replaced[*index].is_none()) {
+                let old = children[index].range();
+                while let Some(edit) = next_edits.next_if(|edit| edit.range.end <= old.start) {
+                    delta += edit.new_text.len() as isize - edit.range.len() as isize;
+                }
+                if next_edits.peek().is_some_and(|edit| edit.range.start < old.end) {
+                    return Err(EditError::GeneratedInvalid);
+                }
+                let range = old.start.checked_add_signed(delta).ok_or(EditError::InvalidRange)?
+                    ..old.end.checked_add_signed(delta).ok_or(EditError::InvalidRange)?;
+                if owner.children.binary_search_by_key(&range.start, |block| block.range().start)
+                    .ok().is_none_or(|index| owner.children[index].range() != &range)
+                {
+                    return Err(EditError::GeneratedInvalid);
+                }
+            }
         }
     }
     edits

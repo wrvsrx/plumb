@@ -6,6 +6,8 @@
 //! targets, alignment column splits and legacy structure migrations.
 mod declarations;
 mod edit;
+mod property_source;
+pub use property_source::{green_property_source, replace_green_property_source, PropertySourceError};
 mod root;
 mod sections;
 #[cfg(test)]

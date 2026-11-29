@@ -22,7 +22,7 @@
 
  `# 4.1 Unified declaration transaction
 
-  所有 id、facet 与 property 的写入使用同一 declaration transaction：DeclarationEdit 为 SetId、RemoveId、SetFacet、SetProperty、RemoveProperty 与 AppendPropertyItem。owner 为三种之一：内存中的 OwnedBlock、green revision 中完整 parsed block range，或 document 根层（可带 cursor 选择根层区域，见 6.1）。三种 owner 使用相同的匹配、值形态与 authoring order 规则，只在 source 投影方式上不同：OwnedBlock 直接修改 owned children；green block 与根层把结果交给 plumb-edit owner child transaction，只为变化的 direct children 产生不重叠 edits。workspace 不再直接调用逐项 insert/set/remove/retain 原语。
+  结构化 id、facet 与 property intent 使用同一 declaration transaction：DeclarationEdit 为 SetId、RemoveId、SetFacet、SetProperty、RemoveProperty 与 AppendPropertyItem。owner 为三种之一：内存中的 OwnedBlock、green revision 中完整 parsed block range，或 document 根层（可带 cursor 选择根层区域，见 6.1）。三种 owner 使用相同的匹配、值形态与 authoring order 规则，只在 source 投影方式上不同：OwnedBlock 直接修改 owned children；green block 与根层把结果交给 plumb-edit owner child transaction，只为变化的 direct children 产生不重叠 edits。workspace 不再直接调用逐项 insert/set/remove/retain 原语。
 
   `- SetProperty 按 key 匹配 leaf 与 child-bearing property：没有匹配时在 rank slot 插入；一个匹配且值不同则原位替换，值相等是 no-op；多个同 key 匹配或已有值无法表示为 scalar/list/sequence 时失败，不丢弃其 children。
   `- RemoveProperty 删除全部同 key property，不存在时为 no-op。
@@ -37,6 +37,12 @@
   preserve 在编辑前检查各组的 value 起始显示列。单行组总算已对齐；多行组当且仅当各行起始列相同才算已对齐，包括等长 key 只用单空格的组。编辑后的受影响组若包含原已对齐组的行，或完全由新写入的行构成且没有源自原属性组，则重新对齐。由原组分裂出的组继承其状态，包括把标量改成带 children 的属性后形成的两侧组；合并时任一原组已对齐即对齐。全新构造的 owner（新 task、新 event、Insert document metadata）也对齐。never 与 preserve 下未对齐的组不改未编辑行的 SpaceRun，新写入的 property 使用一个 ASCII space 分隔 key 与 value。显式 Align arguments code action 与 formatter 不受该选项影响。
 
   workspace 从 resolved root 的 .plumb/config.toml 的 editing.property-alignment（TOML 字符串，默认 preserve）读取该选项，命令行 --config 可覆盖。选项只影响按需生成的编辑提案，不是 semantic input：修改配置不使 document snapshot、derived state 或 persistent index 失效。编辑工作量受目标 owner 的 direct children 与受影响 run 的行数约束，不扫描 workspace；根层仍只遍历根层声明。LSP 对每个 workspace root 使用该 root 的配置，并在 config watcher 或 workspace/didChangeConfiguration 后重新读取；CLI 与 Web 写入同样读取 workspace root 配置。
+
+`# 4.3 Item property source
+
+ 条目 property source 是当前 valid item 的有序直接 parsed `"=" 声明及其 value 子树的独立片段，使用 owned syntax 渲染，最外层顶格。保存解析该片段，只接受带非空 key 的 parsed `"=" 顶层块；空片段清除这些属性。不提供 ID、facet、正文或 document root 的写入；嵌套在属性值中的内容属于该值而不是 item 声明。结构化 Task/Event 表单的字段和业务校验不变；本源码入口遵循 strict syntax 和属性结构校验，不替代这些表单。
+
+ 保存按 key 与同 key 的出现次序匹配，已有属性只原位更新或删除；新增项按输入顺序进入声明 rank slot，不靠重新排列编辑框来移动已存在的声明。相同属性不重写；不改未被选中的 owner、正文子项或直接 ID/facet。片段 spelling 不作为格式化设置，变动项通过 owned renderer 输出。独立片段和结果须为严格有效 syntax，且原上下文中保留的非属性子块仍属于同一个 owner。
 
 `# 5. Explicit id target
 

@@ -1,24 +1,32 @@
 use std::fmt;
 
-use plumb_edit::{green_marked_head_source, replace_green_marked_head_source, HeadSourceError};
+use plumb_authoring::{green_property_source, replace_green_property_source};
+use plumb_edit::{green_marked_head_source, green_marked_owner_range, replace_green_marked_head_source};
 
 use crate::{DocumentEntry, DocumentEdit, WorkspaceEdit};
 
 const ITEM_MARKERS: &[&str] = &["-", ".", "#"];
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum ItemHeadError {
-    StaleRevision,
-    Unavailable,
-    InvalidSource(HeadSourceError),
+#[derive(Debug, Clone, Copy, Default)]
+pub enum ItemSourcePart {
+    #[default]
+    Head,
+    Properties,
 }
 
-impl fmt::Display for ItemHeadError {
+#[derive(Debug, PartialEq, Eq)]
+pub enum ItemSourceError {
+    StaleRevision,
+    Unavailable,
+    InvalidSource(String),
+}
+
+impl fmt::Display for ItemSourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StaleRevision => f.write_str("the document changed; reopen the item before retrying"),
             Self::Unavailable => f.write_str("the item is not available in this document revision"),
-            Self::InvalidSource(error) => error.fmt(f),
+            Self::InvalidSource(error) => f.write_str(error),
         }
     }
 }
@@ -37,36 +45,54 @@ impl DocumentEntry {
                 .any(|group| group.items.binary_search_by_key(&start, |item| item.range.start).is_ok())
     }
 
-    fn check_item_head(&self, revision: i64, start: usize) -> Result<(), ItemHeadError> {
+    fn check_item_source(&self, revision: i64, start: usize) -> Result<(), ItemSourceError> {
         if revision != self.revision {
-            return Err(ItemHeadError::StaleRevision);
+            return Err(ItemSourceError::StaleRevision);
         }
         if !self.can_edit_item_head(start) {
-            return Err(ItemHeadError::Unavailable);
+            return Err(ItemSourceError::Unavailable);
         }
         Ok(())
     }
 
-    pub fn item_head_source(&self, revision: i64, start: usize) -> Result<String, ItemHeadError> {
-        self.check_item_head(revision, start)?;
-        green_marked_head_source(self.parsed.green(), start, ITEM_MARKERS)
-            .map_err(|_| ItemHeadError::Unavailable)
+    pub fn item_source(&self, revision: i64, start: usize, part: ItemSourcePart) -> Result<String, ItemSourceError> {
+        self.check_item_source(revision, start)?;
+        let document = self.parsed.green();
+        match part {
+            ItemSourcePart::Head => green_marked_head_source(document, start, ITEM_MARKERS)
+                .map_err(|_| ItemSourceError::Unavailable),
+            ItemSourcePart::Properties => {
+                let owner = green_marked_owner_range(document, start, ITEM_MARKERS)
+                    .map_err(|_| ItemSourceError::Unavailable)?;
+                green_property_source(document, owner).map_err(|error| ItemSourceError::InvalidSource(error.to_string()))
+            }
+        }
     }
 
-    pub fn replace_item_head_source(
+    pub fn replace_item_source(
         &self,
         revision: i64,
         start: usize,
+        part: ItemSourcePart,
         source: &str,
-    ) -> Result<Option<WorkspaceEdit>, ItemHeadError> {
-        self.check_item_head(revision, start)?;
-        let edit = replace_green_marked_head_source(self.parsed.green(), start, ITEM_MARKERS, source)
-            .map_err(ItemHeadError::InvalidSource)?;
-        Ok(edit.map(|edit| WorkspaceEdit {
+    ) -> Result<Option<WorkspaceEdit>, ItemSourceError> {
+        self.check_item_source(revision, start)?;
+        let document = self.parsed.green();
+        let edits = match part {
+            ItemSourcePart::Head => replace_green_marked_head_source(document, start, ITEM_MARKERS, source)
+                .map_err(|error| ItemSourceError::InvalidSource(error.to_string()))?.into_iter().collect(),
+            ItemSourcePart::Properties => {
+                let owner = green_marked_owner_range(document, start, ITEM_MARKERS)
+                    .map_err(|_| ItemSourceError::Unavailable)?;
+                replace_green_property_source(document, owner, source)
+                    .map_err(|error| ItemSourceError::InvalidSource(error.to_string()))?
+            }
+        };
+        Ok((!edits.is_empty()).then(|| WorkspaceEdit {
             document_changes: vec![DocumentEdit {
                 path: self.path.clone(),
                 expected_revision: self.revision,
-                edits: vec![edit],
+                edits,
             }],
             ..WorkspaceEdit::default()
         }))
@@ -88,16 +114,21 @@ mod tests {
         let start = source.find("`- Edit").unwrap();
         let mut workspace = Workspace::new();
         let old = workspace.insert(path, 10, source).clone();
-        assert_eq!(old.item_head_source(10, start).as_deref(), Ok("`- Edit"));
+        assert_eq!(old.item_source(10, start, ItemSourcePart::Head).as_deref(), Ok("`- Edit"));
         assert!(old.can_edit_item_head(source.find("`# Section").unwrap()));
         assert!(!old.can_edit_item_head(source.find("`- hidden").unwrap()));
         assert!(!old.can_edit_item_head(source.find("`- table row").unwrap()));
-        let edit = old.replace_item_head_source(10, start, "`- Updated").unwrap().unwrap();
+        assert_eq!(old.item_source(10, start, ItemSourcePart::Properties).as_deref(), Ok(""));
+        assert_eq!(old.item_source(9, start, ItemSourcePart::Properties), Err(ItemSourceError::StaleRevision));
+        let properties = old.replace_item_source(10, start, ItemSourcePart::Properties, "`= custom hello").unwrap().unwrap();
+        let updated = apply_document_edit(source.into(), path, 10, properties).unwrap();
+        assert!(updated.contains("  `= custom hello\n") && updated.contains("  `- Keep\n"));
+        let edit = old.replace_item_source(10, start, ItemSourcePart::Head, "`- Updated").unwrap().unwrap();
         assert_eq!(apply_document_edit(source.to_owned(), path, 10, edit).unwrap(), source.replace("Edit", "Updated"));
 
         let current = workspace.insert(path, 11, source.replace("Edit", "broken {"));
-        assert_eq!(current.item_head_source(10, start), Err(ItemHeadError::StaleRevision));
-        assert_eq!(current.item_head_source(11, start), Err(ItemHeadError::Unavailable));
-        assert_eq!(old.item_head_source(10, start).as_deref(), Ok("`- Edit"));
+        assert_eq!(current.item_source(10, start, ItemSourcePart::Head), Err(ItemSourceError::StaleRevision));
+        assert_eq!(current.item_source(11, start, ItemSourcePart::Head), Err(ItemSourceError::Unavailable));
+        assert_eq!(old.item_source(10, start, ItemSourcePart::Head).as_deref(), Ok("`- Edit"));
     }
 }

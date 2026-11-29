@@ -1,9 +1,10 @@
 mod children;
 mod head;
 
-pub use head::{green_marked_head_source, replace_green_marked_head_source, HeadSourceError};
+pub use head::{green_marked_head_source, green_marked_owner_range, replace_green_marked_head_source, HeadSourceError};
 pub use children::{
     append_green_last_child, append_owned_last_child, edit_green_owner_children,
+    edit_green_owner_children_preserving_unedited,
     edit_green_root_children, green_owner_child_entries, green_owner_children,
     green_root_child_entries, green_root_children, green_root_markers, insert_green_child,
     insert_owned_child, owned_children, ranked_child_slot, remove_green_child, remove_owned_child,

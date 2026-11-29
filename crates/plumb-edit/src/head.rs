@@ -34,6 +34,16 @@ impl fmt::Display for HeadSourceError {
     }
 }
 
+/// Locate the complete parsed owner at an exact marked head start.
+pub fn green_marked_owner_range(
+    document: &GreenDocument,
+    start: usize,
+    markers: &[&str],
+) -> Result<Range<usize>, HeadSourceError> {
+    let head = locate(document, start, markers)?;
+    Ok(start..head.shard.offset() + head.block.range.end)
+}
+
 /// Extract the spelling of one marked head, removing only the owner column.
 /// Marker selection is a caller policy; the edit layer interprets no marker.
 pub fn green_marked_head_source(
@@ -144,7 +154,7 @@ fn locate<'a>(document: &'a GreenDocument, start: usize, markers: &[&str]) -> Re
     Ok(Head { shard, block, range: local..block.content.range.end, indent })
 }
 
-fn owner_at_start(mut siblings: &[Block], start: usize) -> Option<&ParsedBlock> {
+pub(crate) fn owner_at_start(mut siblings: &[Block], start: usize) -> Option<&ParsedBlock> {
     loop {
         let index = siblings.partition_point(|block| block.range().start <= start).checked_sub(1)?;
         let Block::Parsed(block) = &siblings[index] else { return None; };

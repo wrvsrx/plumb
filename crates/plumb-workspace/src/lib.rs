@@ -55,7 +55,7 @@ mod disk;
 mod documents;
 mod index;
 mod item_edit;
-pub use item_edit::ItemHeadError;
+pub use item_edit::{ItemSourceError, ItemSourcePart};
 mod navigation;
 mod scan;
 mod search;
