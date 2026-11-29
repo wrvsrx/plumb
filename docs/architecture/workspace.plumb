@@ -189,8 +189,8 @@
 
 `# Web item head editing
 
- Graph 的文档详情在已渲染的列表项和 section 标题旁提供源码编辑入口，item 详情可编辑自身。入口只传 opaque document ID、当前 document revision 和 item start；源码在显式打开编辑器时读取，不附在普通预览或全库 graph 查询中。编辑范围遵循 `->{{marked head editing} editing.plumb}：不改 marker、属性块、子项或相邻条目。草稿只在打开的浏览器编辑器中保留；校验失败或版本冲突拒绝写盘，刷新通知不得替换打开的编辑器。无自动保存、离线写入或整篇编辑。
+ Graph、Tasks、Agenda 的共享节点详情按 server 写入权限和条目角色提供同一源码入口，不按页面区分。条目详情可编辑自身，正文中已渲染的列表项和 section 也可单独编辑；文档根不是 item。结构化 Task/Event Edit 与源码 Edit item 共存。入口只传 opaque document ID、当前 document revision 和 item start；源码在显式打开编辑器时读取，不附在普通预览或全库 graph 查询中。编辑范围遵循 `->{{marked head editing} editing.plumb}：不改 marker、属性块、子项或相邻条目。草稿只在打开的浏览器编辑器中保留；校验失败或版本冲突拒绝写盘，刷新通知不得替换打开的编辑器。无自动保存、离线写入或整篇编辑。
 
- 读取和保存仅允许 mutation-enabled serve，保存沿用同源检查。保存比较所选 revision 和磁盘内容，冲突不自动重试。通过校验后原子替换文件；成功发布时仅更新该文档对应的 index contribution，发送带新 snapshot revision 的通知，预览回到更新后的条目。若文件已经写入但索引未能发布，显式报告已写盘但未发布，保留草稿，不宣称写盘失败。新旧 snapshot 可隔离读取；过期、删除、pending 或当前 invalid 的 owner 不回退 last-valid。
+ 读取和保存仅允许 mutation-enabled serve，保存沿用同源检查。保存比较所选 revision 和磁盘内容，冲突不自动重试。通过校验后原子替换文件；成功发布时仅更新该文档对应的 index contribution，发送带新 snapshot revision 的通知。保存返回本次 edit 的旧 byte range、长度变化和新文档 revision；同一页面按该结果刷新当前详情和列表，不重新导航。只有与保存前文档和 revision 相同的已选位置可按该 edit 重定位；匿名任务沿用现有的 revision-guarded selection handoff；Agenda 使用返回的新文档 revision 校验重定位后的事件。编辑正文中的子项时保留当前打开的详情；用户另行切换选择时不抢回。若文件已经写入但索引未能发布，显式报告已写盘但未发布，保留草稿，不宣称写盘失败。新旧 snapshot 可隔离读取；过期、删除、pending 或当前 invalid 的 owner 不回退 last-valid。
 
  输入只依赖被索引的文档身份、该文档 source/revision、item start、提交片段与写入权限。按 indexed document identity 定位；冷启动复用已有 Web workspace 和缓存初始化，不新增预扫描。显式读取/写入的解析工作限于目标文档和提交片段；预览的 item locator 随已渲染内容生成。字节相同的保存不发布 revision。提交新修订只替换目标文档的 contribution 和依赖它的 derived facts，不重扫其它文档。测试覆盖 cold parity、重复读取、无关文档增长或修改、本地更新、冲突、删除与旧 snapshot 隔离；不新增跨请求树或草稿缓存。

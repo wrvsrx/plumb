@@ -193,7 +193,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .document-header { border-bottom: 2px solid var(--ink); margin-bottom: 24px; }
 .document-header h1 { font-size: 30px; line-height: 1.15; margin: 0 0 16px; overflow-wrap: anywhere; }
 .document-path { color: var(--teal); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; margin: 0 0 8px; overflow-wrap: anywhere; }
-.note-actions { display: flex; gap: 8px; margin-bottom: 20px; }
+.note-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
 .document h1, .document h2, .document h3, .document h4, .document h5, .document h6 { line-height: 1.25; margin: 1.6em 0 .5em; }
 .document h1 { font-size: 25px; }
 .document h2 { font-size: 21px; }

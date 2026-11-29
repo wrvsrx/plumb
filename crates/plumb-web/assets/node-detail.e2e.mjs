@@ -49,7 +49,7 @@ try {
   await writeFile(join(root, 'event-parent.plumb'), '`= title Event context\n\n`- 2026-11-13T12:00:00Z Context event\n `+ event\n `@ context-event\n `- Follow up meeting\n  `+ task\n  `@ event-child\n');
   await writeFile(join(root, 'other.plumb'), '`= title Ordinary\n\nOther `!{document}.\n');
   const itemPath = join(root, 'item-editor.plumb');
-  const itemFixture = '`= title Item editor\n\n`# Heading\n   `- Original\n     continuation\n    `@ original\n    `- Kept child\n   `- Kept neighbor\n';
+  const itemFixture = '`= title Item editor\n\n`# Heading\n   `- Original\n     continuation\n    `@ original\n    `- Kept child\n   `- Kept neighbor\n\n`- Source task\n `+ task\n `- Task child\n\n`# Agenda section\n `- 2026-11-13T12:00:00Z Source event\n  `+ event\n  `- Event child\n';
   await writeFile(itemPath, itemFixture);
   await writeFile(join(root, 'image.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>');
   start(process.env.PLUMB_E2E_BINARY || fileURLToPath(new URL('../../../target/debug/plumb', import.meta.url)),
@@ -137,11 +137,7 @@ try {
     assert.equal(await evaluate(`document.querySelector('#note-panel .note-content strong').textContent`), 'document');
     await navigate(`${base}/graph?current=${project}`);
     await until(() => evaluate(`Boolean(document.querySelector('#note-panel .task-detail .complete-task'))`), 'graph task facet missing');
-    const graphBody = await evaluate(`(() => {
-      const body = document.querySelector('#note-panel .note-content').cloneNode(true);
-      body.querySelectorAll('.edit-item-head').forEach(button => button.remove());
-      return body.innerHTML;
-    })()`);
+    const graphBody = await evaluate(`document.querySelector('#note-panel .note-content').innerHTML`);
     const graphFields = await evaluate(`document.querySelector('#note-panel .task-fields').textContent`);
     await openTasks();
     await until(() => evaluate(`Boolean([...document.querySelectorAll('.task-context-segment')].find(b => b.textContent === 'Nested'))`), 'compact context missing');
@@ -257,13 +253,13 @@ try {
   assert.equal(await evaluate(`${input}.value`), '`- Invalid {');
   assert.equal(await readFile(itemPath, 'utf8'), itemFixture);
   await evaluate(`${input}.value = ${JSON.stringify('`- Updated\n   continuation')}; ${submit}`);
-  await until(() => evaluate(`!${editor} && document.querySelector('#note-panel h1')?.textContent.includes('Updated') && !document.querySelector('#note-panel [aria-busy]')`), 'saved item detail did not refresh');
+  await until(() => evaluate(`!${editor} && document.querySelector('#note-panel .note-content')?.textContent.includes('Updated') && !document.querySelector('#note-panel [aria-busy]')`), 'saved Graph preview did not refresh');
   const updated = itemFixture.replace('Original\n     continuation', 'Updated\n      continuation');
   assert.equal(await readFile(itemPath, 'utf8'), updated);
-  assert.ok(await evaluate(`document.querySelector('#note-panel .note-content').textContent.includes('Kept child')`));
-  assert.ok(!await evaluate(`document.querySelector('#note-panel .note-content').textContent.includes('Kept neighbor')`));
+  assert.equal(await evaluate(`document.querySelector('#note-panel h1').textContent`), 'Item editor');
+  assert.ok(await evaluate(`document.querySelector('#note-panel .note-content').textContent.includes('Kept neighbor')`));
 
-  await evaluate(`document.querySelector('#note-panel .note-actions .edit-item-head').click()`);
+  await evaluate(`document.querySelector('#note-panel li .edit-item-head').click()`);
   await until(editorReady, 'saved item could not be reopened');
   await evaluate(`${input}.value = ${JSON.stringify('`- Draft from browser')}`);
   const external = updated.replace('Updated', 'External title');
@@ -274,7 +270,48 @@ try {
   assert.equal(await evaluate(`${input}.value`), '`- Draft from browser');
   assert.equal(await readFile(itemPath, 'utf8'), external);
   await evaluate(`${editor}.querySelector('.cancel-item-head').click()`);
-  console.log('Unified node detail checks passed, including desktop/mobile previews, scoped item editing, validation, draft retention and external edit conflicts.');
+  const editItem = async (control, oldSource, newSource) => {
+    await until(() => evaluate(`Boolean(document.querySelector('${control}'))`), `${control} missing`);
+    await evaluate(`document.querySelector('${control}').click()`);
+    await until(editorReady, `${control} source missing`);
+    assert.equal(await evaluate(`${input}.value`), oldSource);
+    await evaluate(`${input}.value = ${JSON.stringify(newSource)}; ${submit}`);
+    await until(() => evaluate(`!${editor} && Boolean(document.querySelector('${control}'))`), `${control} did not reload`);
+  };
+
+  await openTasks(`${base}/tasks?q=${encodeURIComponent('Source task')}`);
+  await select('Source task');
+  assert.ok(await evaluate(`Boolean(document.querySelector('#task-panel .edit-task'))`));
+  // The longer UTF-8 head moves the anonymous task's declaration offset, and
+  // the new title no longer matches the filter. Its selected detail must stay.
+  await editItem('#task-panel .note-actions .edit-item-head', '`- Source task', '`- 改过的更长任务');
+  await until(() => evaluate(`document.querySelector('#task-panel h1')?.textContent === '改过的更长任务'`), 'anonymous task selection lost');
+  assert.equal(await evaluate(`location.pathname`), '/tasks');
+  assert.equal(await evaluate(`new URLSearchParams(location.search).get('q')`), 'Source task');
+  await editItem('#task-panel .note-content .edit-item-head', '`- Task child', '`- Updated task child');
+  await until(() => evaluate(`document.querySelector('#task-panel .note-content')?.textContent.includes('Updated task child')`), 'nested task detail did not refresh');
+  assert.equal(await evaluate(`document.querySelector('#task-panel h1').textContent`), '改过的更长任务');
+
+  await navigate(`${base}/agenda`);
+  const sourceEvent = `[...document.querySelectorAll('.event-row')].find(row => row.querySelector('strong')?.textContent === 'Source event')`;
+  await until(() => evaluate(`Boolean(${sourceEvent})`), 'agenda item missing');
+  await evaluate(`${sourceEvent}.click()`);
+  assert.ok(await evaluate(`Boolean(document.querySelector('#event-panel .edit-event'))`));
+  await editItem('#event-panel .note-actions .edit-item-head', '`- 2026-11-13T12:00:00Z Source event', '`- 2026-11-13T13:00:00Z Updated event');
+  await until(() => evaluate(`document.querySelector('#event-panel h1')?.textContent === 'Updated event' && document.querySelector('.event-row.selected strong')?.textContent === 'Updated event'`), 'updated agenda row and detail did not stay selected');
+  assert.equal(await evaluate(`location.pathname`), '/agenda');
+  const eventBefore = (await fetch(`${base}/api/events`).then(response => response.json())).events.find(event => event.title === 'Updated event');
+  await evaluate(`[...document.querySelectorAll('#event-panel .node-breadcrumbs button')].find(b => b.textContent === 'Agenda section').click()`);
+  await editItem('#event-panel .note-actions .edit-item-head', '`# Agenda section', '`# Renamed agenda section');
+  await until(() => evaluate(`document.querySelector('#event-panel h1')?.textContent === 'Renamed agenda section' && document.querySelector('.event-row.selected strong')?.textContent === 'Updated event'`), 'editing an ancestor lost the current detail or shifted event selection');
+  const stale = new URLSearchParams({ selected: eventBefore.key, selected_revision: eventBefore.revision });
+  assert.equal((await fetch(`${base}/api/events?${stale}`)).status, 409);
+  assert.equal(await readFile(itemPath, 'utf8'), external
+    .replace('Source task', '改过的更长任务')
+    .replace('Task child', 'Updated task child')
+    .replace('12:00:00Z Source event', '13:00:00Z Updated event')
+    .replace('Agenda section', 'Renamed agenda section'));
+  console.log('Unified node detail and item editor checks passed for Graph, Tasks and Agenda.');
 
 } finally {
   socket?.close();

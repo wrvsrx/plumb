@@ -283,6 +283,7 @@ struct EventPageQuery {
     cursor: Option<String>,
     direction: Option<String>,
     selected: Option<String>,
+    selected_revision: Option<i64>,
 }
 
 async fn event_snapshot(
@@ -290,6 +291,12 @@ async fn event_snapshot(
     AxumQuery(query): AxumQuery<EventPageQuery>,
 ) -> Response {
     let workspace = state.workspace.read().await;
+    if let Some(expected) = query.selected_revision {
+        let document = query.selected.as_deref().and_then(|key| key.rsplit_once(':')).map(|(id, _)| id);
+        if document.and_then(|id| workspace.document_revision(id)) != Some(expected) {
+            return (StatusCode::CONFLICT, "selected event document changed").into_response();
+        }
+    }
     let result = match query.selected.as_deref() {
         Some(selected) if query.cursor.is_none() && query.direction.is_none() => {
             workspace.event_page_for_selection(selected)
@@ -701,15 +708,15 @@ async fn save_item_head(
         if workspace_revision != before {
             let _ = changes.send(workspace_revision);
         }
-        result.map(|(revision, changed)| (revision, changed, workspace_revision))
+        result.map(|(revision, change)| (revision, change, workspace_revision))
     }).await;
     match result {
-        Ok(Ok((revision, changed, workspace_revision))) => {
-            if changed {
+        Ok(Ok((revision, change, workspace_revision))) => {
+            if change.is_some() {
                 state.html_cache.lock().await.remove(&(id, previous_revision));
             }
             ([("x-plumb-revision", workspace_revision.to_string())], Json(json!({
-                "revision": revision.to_string(), "changed": changed,
+                "revision": revision.to_string(), "changed": change.is_some(), "change": change,
             }))).into_response()
         }
         Ok(Err(error)) => item_error_response(error),
@@ -1164,7 +1171,13 @@ mod tests {
         let next = saved["revision"].as_str().unwrap();
         assert_ne!(next, revision);
         assert_eq!(published.try_recv().unwrap(), 2);
-        let updated = source.replace("`- Original\n     continuation", "`- Updated\n      new line");
+        let old_head = "`- Original\n     continuation";
+        let new_head = "`- Updated\n      new line";
+        assert_eq!(saved["change"], json!({
+            "start": start, "end": start + old_head.len(),
+            "byteDelta": new_head.len() as isize - old_head.len() as isize,
+        }));
+        let updated = source.replace(old_head, new_head);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
         assert_eq!(old.note(&id).unwrap().unwrap().revision.to_string(), revision);
         assert_eq!(app.clone().oneshot(send(&revision, "`- Stale", good_origin)).await.unwrap().status(), StatusCode::CONFLICT);

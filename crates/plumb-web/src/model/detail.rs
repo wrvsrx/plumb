@@ -131,6 +131,7 @@ impl WebWorkspace {
                 .unwrap_or_else(|| self.titles.get(path).map(String::as_str).unwrap_or("")),
             "path": display_path(&self.root, path),
             "revision": document.revision.to_string(),
+            "start": start,
             "editableItemStart": start.filter(|start| query.item_edit_targets && entry.can_edit_item_head(*start)),
             "html": html,
             "task": task,

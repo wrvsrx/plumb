@@ -11,6 +11,14 @@ pub(crate) enum ItemMutationError {
     WrittenButNotPublished(String),
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ItemHeadChange {
+    start: usize,
+    end: usize,
+    byte_delta: isize,
+}
+
 impl From<ItemHeadError> for ItemMutationError {
     fn from(error: ItemHeadError) -> Self {
         match error {
@@ -41,10 +49,16 @@ impl WebWorkspace {
         revision: i64,
         start: usize,
         source: &str,
-    ) -> Result<(i64, bool), ItemMutationError> {
+    ) -> Result<(i64, Option<ItemHeadChange>), ItemMutationError> {
         let entry = self.item_entry(id, revision)?;
         let Some(edit) = entry.replace_item_head_source(revision, start, source)? else {
-            return Ok((revision, false));
+            return Ok((revision, None));
+        };
+        let head = &edit.document_changes[0].edits[0];
+        let geometry = ItemHeadChange {
+            start: head.range.start,
+            end: head.range.end,
+            byte_delta: head.new_text.len() as isize - head.range.len() as isize,
         };
         let path = &entry.path;
         let updated = apply_guarded_edit(entry.parsed.source().to_owned(), path, revision, edit, "item")
@@ -70,7 +84,7 @@ impl WebWorkspace {
                 "the document changed again before the saved revision was published".into(),
             ));
         }
-        Ok((current.revision, true))
+        Ok((current.revision, Some(geometry)))
     }
 }
 

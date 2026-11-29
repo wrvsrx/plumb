@@ -598,12 +598,10 @@ import {
     if (focusLast) container.querySelector('.cel-clause:last-child input')?.focus();
   }
 
-  function runViewQuery(view) {
+  function runViewQuery(view, { taskHandoff = null, eventRevision = null, keepDetail = null } = {}) {
     if (view === 'graph') return loadGraph();
-    if (view === 'tasks') {
-      return loadTasks();
-    }
-    return loadEvents();
+    if (view === 'tasks') return loadTasks(taskHandoff, { keepDetail });
+    return loadEvents(null, null, { eventRevision, keepDetail });
   }
 
   function selectedKinds() {
@@ -996,7 +994,43 @@ import {
     return characters.length > 48 ? `${characters.slice(0, 47).join('')}…` : title;
   }
 
-  function openItemHeadEditor(button, detail, start) {
+  // Only the actual edit proves how a locator in its old revision moves.
+  function itemHeadOffset(offset, change) {
+    if (offset == null || offset <= change.start) return offset;
+    return offset >= change.end ? offset + change.byteDelta : undefined;
+  }
+
+  function refreshAfterItemHead(result, detail, view, keepDetail) {
+    const sameRevision = (node) => node?.documentId === detail.id && node.revision === detail.revision;
+    let taskHandoff = null;
+    let eventRevision = null;
+    if (view === 'tasks') {
+      const task = taskByKey(state.tasks, state.selectedTask);
+      if (sameRevision(task) && task.locator.kind === 'offset') {
+        const offset = itemHeadOffset(task.locator.offset, result.change);
+        if (offset !== undefined) taskHandoff = {
+          from: task.key, fromRevision: task.revision,
+          to: `${task.documentId}:${offset}`, revision: result.revision,
+        };
+      }
+      if (sameRevision(state.taskContext)) state.taskContext = {
+        ...state.taskContext, start: detail.start, revision: result.revision,
+      };
+    } else if (view === 'agenda') {
+      const event = state.events?.events.find((entry) => entry.key === state.selectedEvent);
+      if (sameRevision(event)) {
+        eventRevision = result.revision;
+        const offset = itemHeadOffset(event.locator.start, result.change);
+        if (offset !== undefined && offset !== event.locator.start) {
+          state.selectedEvent = `${event.documentId}:${offset}`;
+          updateUrl();
+        }
+      }
+    }
+    return runViewQuery(view, { taskHandoff, eventRevision, keepDetail });
+  }
+
+  function openItemHeadEditor(button, detail, start, onSave) {
     if (document.querySelector('.item-head-editor')) return;
     const endpoint = `${config.itemHeadApiBase}${encodeURIComponent(detail.id)}`;
     const locator = { revision: detail.revision, start };
@@ -1061,14 +1095,8 @@ import {
           throw new Error(await response.text());
         }
         const result = await response.json();
-        observeMutationResponse(response);
         dialog.close();
-        if (result.changed && state.view === 'graph' && state.current === detail.id) {
-          await loadGraph();
-          if (state.view === 'graph' && state.current === detail.id) {
-            renderNodeDetail(panel, { documentId: detail.id, revision: result.revision, start, title: detail.title });
-          }
-        }
+        if (result.changed) await onSave(result, response);
       } catch (failure) {
         error.textContent = failure.message || 'Cannot save the item.';
         input.focus();
@@ -1083,13 +1111,13 @@ import {
     });
   }
 
-  function installItemHeadControls(content, actions, detail) {
+  function installItemHeadControls(content, actions, detail, onSave) {
     const control = (start) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'edit-item-head';
       button.textContent = 'Edit item';
-      button.addEventListener('click', () => openItemHeadEditor(button, detail, start));
+      button.addEventListener('click', () => openItemHeadEditor(button, detail, start, onSave));
       return button;
     };
     if (Number.isSafeInteger(detail.editableItemStart)) actions.append(control(detail.editableItemStart));
@@ -1162,7 +1190,7 @@ import {
     };
     decorate(task, event);
     const query = new URLSearchParams();
-    if (host === panel && config.itemHeadApiBase) query.set('itemEditTargets', 'true');
+    if (config.itemHeadApiBase) query.set('itemEditTargets', 'true');
     if (node.revision !== undefined) query.set('revision', node.revision);
     if (task?.locator.kind === 'id') query.set('taskId', task.locator.id);
     else if (task?.locator.kind === 'offset') query.set('start', task.locator.offset);
@@ -1188,10 +1216,21 @@ import {
         renderBreadcrumbs(detail.breadcrumbs || [], detail.id, detail.revision, detail.path);
         if (!task && !event) decorate(detail.task, detail.event);
         renderChildTaskNavigation(facets, detail.children || []);
-        if (host === panel) {
-          if (config.itemHeadApiBase) installItemHeadControls(content, article.querySelector('.note-actions'), detail);
-          scrollPreviewToFragment(fragment);
+        if (config.itemHeadApiBase) {
+          const view = state.view;
+          installItemHeadControls(content, article.querySelector('.note-actions'), detail, async (result, response) => {
+            const isCurrent = () => state.view === view && host.contains(article);
+            queueRevision(state.workspaceRevision, response.headers.get('x-plumb-revision'));
+            if (!isCurrent()) return;
+            // A selected Task/Event has its own detail renderer. A breadcrumb
+            // or document opened inside the view keeps its shared node detail.
+            await refreshAfterItemHead(result, detail, view, !task && !event ? isCurrent : null);
+            if (isCurrent()) renderNodeDetail(host, {
+              documentId: detail.id, revision: result.revision, start: detail.start, title: detail.title,
+            }, { fragment });
+          });
         }
+        if (host === panel) scrollPreviewToFragment(fragment);
       })
       .catch((error) => {
         if (!host.contains(content)) return;
@@ -1326,7 +1365,7 @@ import {
     syncDetail();
   }
 
-  async function loadTasks(handoff = null) {
+  async function loadTasks(handoff = null, { keepDetail = null } = {}) {
     const generation = ++state.taskLoadRevision;
     // No limit or cursor: the indexed query returns the full filtered tree.
     const request = queryRequest('tasks');
@@ -1364,8 +1403,9 @@ import {
       state.collapsed = mapped.collapsed;
       observeRevision(state.workspaceRevision, result.tasks.revision);
       setQueryError('tasks', null);
-      renderTasks();
-      if (!state.selectedTask && context.selected) clearTaskDetail('No task selected', 'The selected task is no longer in the current results.');
+      const preserve = keepDetail?.() === true;
+      renderTasks({ preserveDetail: preserve });
+      if (!preserve && !state.selectedTask && context.selected) clearTaskDetail('No task selected', 'The selected task is no longer in the current results.');
       updateUrl();
       if (snapshot) {
         const row = anchor && Array.from(taskList.querySelectorAll('[data-task-key]'))
@@ -1403,30 +1443,40 @@ import {
     return snapshot.tasks;
   }
 
-  async function loadEvents(direction = null, cursor = null) {
+  async function loadEvents(direction = null, cursor = null, { eventRevision = null, keepDetail = null } = {}) {
     if (!config.eventSnapshotUrl) return;
+    const requestedSelection = state.selectedEvent;
     try {
       const url = new URL(config.eventSnapshotUrl, window.location.href);
       if (direction && cursor) {
         url.searchParams.set('direction', direction);
         url.searchParams.set('cursor', cursor);
-      } else if (state.selectedEvent) {
-        url.searchParams.set('selected', state.selectedEvent);
+      } else if (requestedSelection) {
+        url.searchParams.set('selected', requestedSelection);
+        if (eventRevision) url.searchParams.set('selected_revision', eventRevision);
       }
       const response = await fetch(url, { cache: 'no-store' });
+      if (eventRevision && (response.status === 409 || response.status === 400)) {
+        if (state.selectedEvent !== requestedSelection) return;
+        state.selectedEvent = null;
+        if (state.view === 'agenda') updateUrl();
+        return loadEvents();
+      }
       if (!response.ok) throw new Error(await response.text());
-      state.events = await response.json();
+      const snapshot = await response.json();
+      if (eventRevision && state.selectedEvent !== requestedSelection) return;
+      state.events = snapshot;
       observeRevision(state.workspaceRevision, state.events.revision);
       const positionNow = state.view === 'agenda' && !state.agendaPositioned;
       if (positionNow) state.agendaPositioned = true;
-      renderEvents({ positionNow });
+      renderEvents({ positionNow, preserveDetail: keepDetail?.() === true });
     } catch (error) {
       if (!state.events) eventPanel.innerHTML = '<div class="note-empty"><h1>Agenda unavailable</h1></div>';
       notify(String(error), true);
     }
   }
 
-  function renderEvents({ positionNow = false } = {}) {
+  function renderEvents({ positionNow = false, preserveDetail = false } = {}) {
     if (!state.events) return;
     eventList.replaceChildren();
     eventEmpty.hidden = state.events.events.length > 0;
@@ -1501,9 +1551,11 @@ import {
     });
     if (nowIndex === state.events.events.length) appendCurrentTime();
     if (state.events.laterCursor) appendPageControl('later');
-    const selected = state.events.events.find((event) => event.key === state.selectedEvent);
-    if (selected) renderEventDetail(selected);
-    else renderNewEventPrompt();
+    if (!preserveDetail) {
+      const selected = state.events.events.find((event) => event.key === state.selectedEvent);
+      if (selected) renderEventDetail(selected);
+      else renderNewEventPrompt();
+    }
     syncDetail();
     if (positionNow) requestAnimationFrame(() => scrollAgendaToNow());
   }
@@ -1903,7 +1955,7 @@ import {
     taskSticky.reset(items);
   }
 
-  function renderTasks() {
+  function renderTasks({ preserveDetail = false } = {}) {
     if (!state.tasks) return;
     const tasks = state.tasks.tasks;
     taskEmpty.hidden = tasks.length > 0;
@@ -1912,12 +1964,14 @@ import {
     // only inside each focused group.
     taskSummary.textContent = `${tasks.filter((task) => task.matched !== false).length} tasks${state.tasks.complete ? '' : ' (truncated)'} · focused first`;
     renderTaskRows();
-    if (state.taskContext) {
-      renderNodeDetail(taskPanel, state.taskContext);
-    } else if (state.selectedTask) {
-      const selected = taskByKey(state.tasks, state.selectedTask);
-      if (selected) renderTaskDetail(selected);
-      else clearTaskDetail('Task unavailable', 'This task is not in the current results.');
+    if (!preserveDetail) {
+      if (state.taskContext) {
+        renderNodeDetail(taskPanel, state.taskContext);
+      } else if (state.selectedTask) {
+        const selected = taskByKey(state.tasks, state.selectedTask);
+        if (selected) renderTaskDetail(selected);
+        else clearTaskDetail('Task unavailable', 'This task is not in the current results.');
+      }
     }
     syncDetail();
   }

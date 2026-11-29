@@ -701,6 +701,10 @@ impl WebWorkspace {
         self.paths_by_document_id.get(id).map(PathBuf::as_path)
     }
 
+    pub(crate) fn document_revision(&self, id: &str) -> Option<i64> {
+        self.documents.get(self.document_path(id)?).map(|doc| doc.revision)
+    }
+
     pub fn resource(&self, id: &str) -> Result<Option<&ResourceRecord>, String> {
         let index = self.resource_index()?;
         let Some(path) = index.resources_by_id.get(id) else {
@@ -2093,8 +2097,8 @@ mod tests {
             std::fs::write(&other, "changed unrelated\n").unwrap();
             workspace.refresh_document(&other, 2).unwrap();
             assert_eq!(RESOURCE_CONTRIBUTIONS_READ.with(|reads| reads.get()), 1);
-            let (revision, changed) = workspace.save_item_source(&id, revision, start, "`- `->{b.png}").unwrap();
-            assert!(changed);
+            let (revision, change) = workspace.save_item_source(&id, revision, start, "`- `->{b.png}").unwrap();
+            assert!(change.is_some());
             let expected: &[&str] = if unrelated == 1 { &["b.png"] } else { &["a.png", "b.png"] };
             assert_eq!(resource_names(&workspace), expected);
             assert_eq!(resource_names(&old), ["a.png"]);
